@@ -1,5 +1,6 @@
 #include "tr_host_internal.h"
 #include "tr_settings.h"
+#include "tr_wayland_dnd.h"
 #include "tr_tailscale_proxy_peer.h"
 
 #include <arpa/inet.h>
@@ -50,6 +51,98 @@ bool tr_host_is_local_request(const tr_host_t *host, const tailhttp_req_t *req, 
     const char *local_hdr = tailhttp_header(req, TR_LOCAL_KEY_HEADER);
     if (!local_hdr || !local_hdr[0] || !host->local_key[0]) return false;
     return tailhttp_const_time_eq(local_hdr, host->local_key);
+}
+
+void tr_host_get_caller_owner(const tr_host_t *host, const tailhttp_req_t *req, bool direct,
+                               char *out, size_t cap) {
+    if (direct) {
+        out[0] = '\0';
+        (void)tailhttp_cookie(req, "tr_auth", out, cap);
+    } else {
+        tr_host_get_caller_ip(host, req, direct, out, cap);
+    }
+}
+
+bool tr_host_request_can_control(tr_host_t *host, const tailhttp_req_t *req, bool direct, bool local) {
+    if (local) return true;
+    char owner[65];
+    tr_host_get_caller_owner(host, req, direct, owner, sizeof(owner));
+    const char *sid = tailhttp_header(req, "X-TailRemote-Session");
+    pthread_mutex_lock(&host->mu);
+    bool authenticated = !direct;
+    if (direct) {
+        for (int i = 0; i < TR_MAX_AUTH_TRACK; ++i)
+            if (host->auth_cookies[i][0] && host->auth_cookie_expires_ms[i] > tr_host_now_ms() &&
+                tailhttp_const_time_eq(owner, host->auth_cookies[i])) authenticated = true;
+    }
+    tr_access_check_t check = tr_access_check_begin(host->view_only, authenticated, owner, sid);
+    for (int i = 0; i < TR_MAX_SESSIONS; ++i) {
+        tr_session_t *s = host->sessions[i];
+        if (s) tr_access_check_session(&check, s->owner, s->id, atomic_load(&s->view_only));
+    }
+    bool allowed = tr_access_check_finish(&check);
+    pthread_mutex_unlock(&host->mu);
+    return allowed;
+}
+
+static bool mint_auth_cookie(tr_host_t *host, const tailhttp_req_t *req,
+                             const char *expected_token, char cookie[65]) {
+    if (!tr_host_generate_random_hex(cookie, 32)) return false;
+    char existing[65] = {0};
+    (void)tailhttp_cookie(req, "tr_auth", existing, sizeof(existing));
+    bool stored = false;
+    uint64_t now = tr_host_now_ms();
+    pthread_mutex_lock(&host->mu);
+    if (tailhttp_const_time_eq(expected_token, host->direct_token)) {
+        for (int i = 0; i < TR_MAX_AUTH_TRACK; ++i) {
+            if (host->auth_cookie_expires_ms[i] > now && host->auth_cookies[i][0] &&
+                tailhttp_const_time_eq(existing, host->auth_cookies[i])) {
+                memcpy(cookie, existing, 65);
+                stored = true;
+                break;
+            }
+        }
+        if (!stored) for (int i = 0; i < TR_MAX_AUTH_TRACK; ++i) {
+            if (!host->auth_cookies[i][0] || host->auth_cookie_expires_ms[i] <= now) {
+                memcpy(host->auth_cookies[i], cookie, 65);
+                host->auth_cookie_expires_ms[i] = now + 86400000ULL;
+                stored = true;
+                break;
+            }
+        }
+    }
+    pthread_mutex_unlock(&host->mu);
+    return stored;
+}
+
+static void handle_sharing(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp_req_t *req) {
+    tr_jv_t *body = tr_json_parse(req->body ? req->body : "", req->body_len);
+    const tr_jv_t *value = tr_jv_get(body, "viewOnly");
+    if (!tr_jv_is_bool(value)) {
+        tr_json_free(body);
+        tailhttp_send_error(conn, 400, "viewOnly must be a boolean", NULL, false);
+        return;
+    }
+    bool view_only = tr_jv_bool(value, false);
+    tr_json_free(body);
+    pthread_mutex_lock(&host->access_mu);
+    if (!tr_settings_save_view_only(view_only)) {
+        pthread_mutex_unlock(&host->access_mu);
+        tailhttp_send_error(conn, 500, "Failed to persist sharing policy", NULL, false);
+        return;
+    }
+    pthread_mutex_lock(&host->mu);
+    host->view_only = view_only;
+    for (int i = 0; i < TR_MAX_SESSIONS; ++i)
+        if (host->sessions[i]) tr_host_set_session_access_locked(host->sessions[i], view_only);
+    if (view_only) {
+        if (host->input) tr_input_release_all(host->input);
+        tr_wayland_dnd_cancel_pending();
+    }
+    pthread_mutex_unlock(&host->mu);
+    pthread_mutex_unlock(&host->access_mu);
+    const char *response = view_only ? "{\"viewOnly\":true}" : "{\"viewOnly\":false}";
+    tailhttp_send_json(conn, 200, response, strlen(response), NULL);
 }
 
 static bool is_tailnet_ip(const char *ip) {
@@ -184,7 +277,18 @@ static void handle_direct_control(tr_host_t *host, tailhttp_conn_t *conn, const 
     uint16_t main_port = host->http ? tailhttp_port(host->http) : host->cfg.port;
     uint16_t parsed_port = 0;
     bool port_ok = !has_port || tr_settings_parse_direct_port_jv(port_val, main_port, &parsed_port);
+    const tr_jv_t *token_value = tr_jv_get(body, "token");
+    const char *custom = tr_jv_str(token_value, NULL);
+    bool has_token = token_value != NULL;
+    char custom_token[65] = {0};
+    bool token_ok = !has_token || (custom && token_value->u.str.len == strlen(custom) && tr_settings_is_valid_custom_token(custom) && !want_rotate);
+    if (token_ok && custom) snprintf(custom_token, sizeof(custom_token), "%s", custom);
+    bool body_ok = tr_jv_is_obj(body) && (!has_enabled || tr_jv_is_bool(en_val));
     tr_json_free(body);
+    if (!body_ok || !token_ok) {
+        tailhttp_send_error(conn, 400, "Token must be 8-64 ASCII letters, digits, underscore or hyphen; choose token or rotateToken", NULL, false);
+        return;
+    }
 
     if (!port_ok) {
         tailhttp_send_error(conn, 400,
@@ -203,6 +307,8 @@ static void handle_direct_control(tr_host_t *host, tailhttp_conn_t *conn, const 
     snprintf(cand_tok, sizeof(cand_tok), "%s", host->direct_token);
     pthread_mutex_unlock(&host->mu);
 
+    bool token_changed = has_token && strcmp(cand_tok, custom_token) != 0;
+    if (has_token) snprintf(cand_tok, sizeof(cand_tok), "%s", custom_token);
     if (want_rotate) {
         if (tr_host_generate_direct_token(cand_tok, sizeof(cand_tok)) != 0) {
             pthread_mutex_unlock(&host->direct_ctrl_mu);
@@ -269,9 +375,11 @@ static void handle_direct_control(tr_host_t *host, tailhttp_conn_t *conn, const 
         host->direct_want_enabled = next_enabled;
         host->direct_error[0] = '\0';
     }
-    if (want_rotate || port_changed || (has_enabled && !want_enabled)) {
+    if (want_rotate || token_changed || port_changed || (has_enabled && !want_enabled)) {
         auth_clear_all_failures_locked(host);
         host->direct_auth_gen++;
+        memset(host->auth_cookies, 0, sizeof(host->auth_cookies));
+        memset(host->auth_cookie_expires_ms, 0, sizeof(host->auth_cookie_expires_ms));
         for (int i = 0; i < TR_MAX_SESSIONS; ++i) {
             tr_session_t *s = host->sessions[i];
             if (s && s->direct) {
@@ -395,6 +503,11 @@ static void host_handle_request(tr_host_t *host, tailhttp_conn_t *conn,
                 snprintf(cur_tok, sizeof(cur_tok), "%s", host->direct_token);
                 pthread_mutex_unlock(&host->mu);
                 if (tr_host_direct_token_matches(ptok, cur_tok)) {
+                    char cookie[65];
+                    if (!mint_auth_cookie(host, req, cur_tok, cookie)) {
+                        tailhttp_send_error(conn, 503, "Authentication session limit reached", NULL, false);
+                        return;
+                    }
                     auth_clear_failures(host, req->peer_ip);
                     char hdr[320];
                     snprintf(hdr, sizeof(hdr),
@@ -403,7 +516,7 @@ static void host_handle_request(tr_host_t *host, tailhttp_conn_t *conn,
                              "Referrer-Policy: no-referrer\r\n"
                              "X-Frame-Options: DENY\r\n"
                              "Set-Cookie: tr_auth=%s; HttpOnly; SameSite=Lax; Path=/\r\n",
-                             cur_tok);
+                             cookie);
                     tailhttp_send_bytes(conn, 302, "text/plain", "", 0, hdr);
                     return;
                 }
@@ -427,13 +540,18 @@ static void host_handle_request(tr_host_t *host, tailhttp_conn_t *conn,
             snprintf(cur_tok, sizeof(cur_tok), "%s", host->direct_token);
             pthread_mutex_unlock(&host->mu);
             if (tr_host_direct_token_matches(qtok, cur_tok)) {
+                char cookie[65];
+                if (!mint_auth_cookie(host, req, cur_tok, cookie)) {
+                    tailhttp_send_error(conn, 503, "Authentication session limit reached", NULL, false);
+                    return;
+                }
                 auth_clear_failures(host, req->peer_ip);
                 char cookie_hdr[256];
                 snprintf(cookie_hdr, sizeof(cookie_hdr),
                          "Cache-Control: no-store\r\n"
                          "Referrer-Policy: no-referrer\r\n"
                          "Set-Cookie: tr_auth=%s; HttpOnly; SameSite=Strict; Path=/\r\n",
-                         cur_tok);
+                         cookie);
                 tr_host_handle_index_html(host, conn, req, is_direct_req, true, cookie_hdr);
                 return;
             }
@@ -459,11 +577,16 @@ static void host_handle_request(tr_host_t *host, tailhttp_conn_t *conn,
                 tailhttp_send_error(conn, 401, "Invalid access token.", NULL, true);
                 return;
             }
+            char cookie[65];
+            if (!mint_auth_cookie(host, req, cur_tok, cookie)) {
+                tailhttp_send_error(conn, 503, "Authentication session limit reached", NULL, false);
+                return;
+            }
             auth_clear_failures(host, req->peer_ip);
             char cookie_hdr[256];
             snprintf(cookie_hdr, sizeof(cookie_hdr),
                      "Set-Cookie: tr_auth=%s; HttpOnly; SameSite=Strict; Path=/\r\n",
-                     cur_tok);
+                     cookie);
             tailhttp_send_json(conn, 200, "{}", 2, cookie_hdr);
             return;
         }
@@ -475,15 +598,18 @@ static void host_handle_request(tr_host_t *host, tailhttp_conn_t *conn,
                 auth_send_rate_limited(conn, retry_after, false);
                 return;
             }
-            char cur_tok[65] = {0};
-            uint64_t gen = 0;
             pthread_mutex_lock(&host->mu);
-            snprintf(cur_tok, sizeof(cur_tok), "%s", host->direct_token);
-            gen = host->direct_auth_gen;
+            for (int i = 0; i < TR_MAX_AUTH_TRACK; ++i) {
+                if (host->auth_cookies[i][0] && host->auth_cookie_expires_ms[i] > tr_host_now_ms() &&
+                    tailhttp_const_time_eq(cookie_val, host->auth_cookies[i])) {
+                    direct_cookie_auth = true;
+                    direct_auth_gen = host->direct_auth_gen;
+                    break;
+                }
+            }
             pthread_mutex_unlock(&host->mu);
-            if (cur_tok[0] && tailhttp_const_time_eq(cookie_val, cur_tok)) {
-                direct_cookie_auth = true;
-                direct_auth_gen = gen;
+            if (direct_cookie_auth) {
+                auth_clear_failures(host, req->peer_ip);
             } else {
                 auth_record_failure(host, req->peer_ip);
                 retry_after = auth_rate_limit_retry_after(host, req->peer_ip);
@@ -504,6 +630,45 @@ static void host_handle_request(tr_host_t *host, tailhttp_conn_t *conn,
             }
             return;
         }
+    }
+
+    if (strcmp(req->method, "POST") == 0 && strcmp(req->path, "/api/sharing") == 0) {
+        if (!local || is_direct_req) {
+            tailhttp_send_error(conn, 403, "Local access required", NULL, false);
+            return;
+        }
+        handle_sharing(host, conn, req);
+        return;
+    }
+    bool sensitive = (strcmp(req->path, "/api/control-state") == 0 && strcmp(req->method, "POST") == 0) ||
+        strcmp(req->path, "/api/clipboard") == 0 ||
+        strcmp(req->path, "/api/drop-target") == 0 || strncmp(req->path, "/api/files/", 11) == 0 ||
+        strcmp(req->path, "/api/wake") == 0 || strncmp(req->path, "/api/update", 11) == 0 ||
+        strcmp(req->path, "/api/unlock") == 0 || strcmp(req->path, "/api/sas") == 0 ||
+        ((strcmp(req->path, "/api/displays") == 0 || strncmp(req->path, "/api/displays/", 14) == 0) &&
+         strcmp(req->method, "GET") != 0);
+    if (sensitive) {
+        pthread_mutex_lock(&host->access_mu);
+        if (!tr_host_request_can_control(host, req, is_direct_req, local)) {
+            pthread_mutex_unlock(&host->access_mu);
+            tailhttp_send_error(conn, 403, "Session is view-only", "view-only", false);
+            return;
+        }
+        if (strcmp(req->path, "/api/control-state") == 0) tr_host_handle_control_state(host, conn, req, is_direct_req);
+        else if (strcmp(req->path, "/api/files/download") == 0 && strcmp(req->method, "GET") == 0)
+            tailhttp_send_error(conn, 404, "File is no longer available.", NULL, false);
+        else if (strcmp(req->path, "/api/clipboard") == 0) tr_host_handle_clipboard(host, conn, req);
+        else if (strcmp(req->path, "/api/drop-target") == 0) tr_host_handle_drop_target(host, conn, req);
+        else if (strcmp(req->path, "/api/wake") == 0) tr_host_handle_wake(host, conn, req, is_direct_req, local);
+        else if (strncmp(req->path, "/api/displays", 13) == 0) tr_host_handle_displays(host, conn, req);
+        else if (strcmp(req->path, "/api/files/upload") == 0 && strcmp(req->method, "POST") == 0) {
+            /* Upload chunks recheck access so a slow upload cannot delay downgrade. */
+            pthread_mutex_unlock(&host->access_mu);
+            tr_host_handle_upload(host, conn, req, is_direct_req, local);
+            return;
+        } else tailhttp_send_error(conn, 404, "Endpoint not implemented", NULL, false);
+        pthread_mutex_unlock(&host->access_mu);
+        return;
     }
 
     /* API Routes */
@@ -563,7 +728,7 @@ static void host_handle_request(tr_host_t *host, tailhttp_conn_t *conn,
     }
 
     if (strcmp(req->method, "POST") == 0 && strcmp(req->path, "/api/files/upload") == 0) {
-        tr_host_handle_upload(host, conn, req);
+        tr_host_handle_upload(host, conn, req, is_direct_req, local);
         return;
     }
 

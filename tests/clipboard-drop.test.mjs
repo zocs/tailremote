@@ -40,8 +40,15 @@ test('large file drop autoPaste stays active with no time cap when idle, yields 
       switchSession = null,
     }) => {
       let finishUpload = null;
-      h.setXhrHandler((_rec, complete) => {
-        finishUpload = complete;
+      h.setXhrHandler((_rec, complete, xhr) => {
+        let loaded = 0;
+        let timer;
+        const progress = () => {
+          xhr.upload.onprogress?.({ loaded: ++loaded, total: 64 * 1024 * 1024, lengthComputable: true });
+          timer = setTimeout(progress, 20000);
+        };
+        timer = setTimeout(progress, 20000);
+        finishUpload = () => { clearTimeout(timer); complete(); };
       });
       h.fetchCalls.length = 0;
       const file = { name: 'clip.mp4', size: 64 * 1024 * 1024, lastModified: 1 };

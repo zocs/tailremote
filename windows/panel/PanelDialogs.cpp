@@ -1,10 +1,12 @@
 #include "PanelState.h"
+#include "DirectNetwork.h"
 #include <cwchar>
 #include <thread>
 
 namespace panel_ui {
 
 DialogState dialogs{};
+static int connectionPopoverMode = 0; // port, custom token, viewer URL
 
 // --- Direct Port Popover ---
 
@@ -12,6 +14,24 @@ void applyPortFromPopover() {
     if (!dialogs.portWindow || dialogs.portApplying)
         return;
     auto txt = getText(dialogs.portEdit);
+    if (connectionPopoverMode != 0) {
+        auto value = utf8(txt);
+        if (connectionPopoverMode == 1) {
+            if (!tv::isValidCustomDirectToken(value)) {
+                dialogs.portHintText = L"Use 8-64 letters, digits, _ or - (case-sensitive).";
+                dialogs.portHintError = true; InvalidateRect(dialogs.portWindow, nullptr, FALSE); return;
+            }
+            auto doc = tv::MutJsonDoc::object(); doc.root().set("token", value);
+            DestroyWindow(dialogs.portWindow); sendDirectAction(doc.dump()); return;
+        }
+        if (!(value.starts_with("http://") || value.starts_with("https://")) ||
+            value.find_first_of(" \r\n\t") != std::string::npos ||
+            value.size() > 2048 || value.size() <= value.find("://") + 3 || value.find_first_of("/", value.find("://") + 3) == value.find("://") + 3) {
+            dialogs.portHintText = L"Enter a full http:// or https:// desktop URL.";
+            dialogs.portHintError = true; InvalidateRect(dialogs.portWindow, nullptr, FALSE); return;
+        }
+        DestroyWindow(dialogs.portWindow); openUrl(txt, true); return;
+    }
     wchar_t *end = nullptr;
     auto portVal = std::wcstoul(txt.c_str(), &end, 10);
     if (txt.empty() || *end != L'\0' || portVal < 1024 || portVal > 65535 || portVal == 7443 || portVal == 17581) {
@@ -98,13 +118,15 @@ void paintPortPopover(HWND w) {
         theme.d2dRT->Clear(d2dColor(theme.card));
 
         float pad = pxf(14.0f);
-        drawText(T(tv::i18n::Key::DirectPortPopoverTitle), theme.fmtSemiBold.Get(), pad, pxf(12.0f),
+        drawText(connectionPopoverMode == 1 ? L"Custom access token" : connectionPopoverMode == 2 ? L"Connect by URL" : T(tv::i18n::Key::DirectPortPopoverTitle), theme.fmtSemiBold.Get(), pad, pxf(12.0f),
                  float(cw) - pad * 2.0f, pxf(18.0f), theme.ink);
 
         // Rounded frame behind portEdit
-        fillRoundRect(pad, pxf(36.0f), pxf(122.0f), pxf(28.0f), pxf(7.0f), theme.bg, theme.line, 1.0f, 1.0f);
+        fillRoundRect(pad, pxf(36.0f), float(cw) - pxf(126.0f), pxf(28.0f), pxf(7.0f), theme.bg, theme.line, 1.0f, 1.0f);
 
-        std::wstring hint = dialogs.portHintText.empty() ? T(tv::i18n::Key::DirectPortHint) : dialogs.portHintText;
+        std::wstring hint = !dialogs.portHintText.empty() ? dialogs.portHintText :
+            connectionPopoverMode == 1 ? L"8-64 letters, digits, _ or -; exact and case-sensitive." :
+            connectionPopoverMode == 2 ? L"Paste the desktop sharing URL to open the viewer." : T(tv::i18n::Key::DirectPortHint);
         if (theme.dwFactory && theme.fmtSmall) {
             ComPtr<IDWriteTextLayout> layout;
             if (SUCCEEDED(theme.dwFactory->CreateTextLayout(hint.c_str(), UINT32(hint.size()), theme.fmtSmall.Get(),
@@ -138,8 +160,9 @@ void layoutPortControls(HWND w, int s) {
     auto mv = [&](HWND h, int x, int y, int cw, int ch) {
         if (h) MoveWindow(h, dpx(x), dpx(y), dpx(cw), dpx(ch), TRUE);
     };
-    mv(dialogs.portEdit, 21, 41, 108, 18);
-    mv(dialogs.portApplyBtn, 144, 36, 90, 28);
+    const int controlWidth = connectionPopoverMode == 0 ? 248 : 480;
+    mv(dialogs.portEdit, 21, 41, controlWidth - 140, 18);
+    mv(dialogs.portApplyBtn, controlWidth - 104, 36, 90, 28);
     InvalidateRect(w, nullptr, TRUE);
 }
 } // namespace
@@ -148,9 +171,9 @@ LRESULT CALLBACK portProc(HWND w, UINT msg, WPARAM a, LPARAM b) {
     switch (msg) {
     case WM_CREATE: {
         applyPopoverDwmStyle(w);
-        auto curPort = std::to_wstring(model.directPort);
+        auto curPort = connectionPopoverMode == 1 ? wide(model.directToken) : connectionPopoverMode == 2 ? L"" : std::to_wstring(model.directPort);
         dialogs.portEdit = CreateWindowExW(0, L"EDIT", curPort.c_str(),
-                                           WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_NUMBER | ES_AUTOHSCROLL,
+                                           WS_CHILD | WS_VISIBLE | WS_TABSTOP | (connectionPopoverMode == 0 ? ES_NUMBER : 0) | ES_AUTOHSCROLL,
                                            0, 0, 1, 1, w, (HMENU)(INT_PTR)PortEdit, GetModuleHandleW(nullptr), nullptr);
         dialogs.portApplyBtn = CreateWindowExW(0, L"BUTTON", T(tv::i18n::Key::DirectApplyBtn).c_str(),
                                                WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW, 0, 0, 1, 1, w,
@@ -202,7 +225,8 @@ LRESULT CALLBACK portProc(HWND w, UINT msg, WPARAM a, LPARAM b) {
     return DefWindowProcW(w, msg, a, b);
 }
 
-void openPortPopover() {
+static void openConnectionPopover(int mode) {
+    connectionPopoverMode = mode;
     if (dialogs.portWindow) {
         DestroyWindow(dialogs.portWindow);
         return;
@@ -210,10 +234,10 @@ void openPortPopover() {
     dialogs.portApplying = false;
     dialogs.portHintText.clear();
     dialogs.portHintError = false;
-    RECT pr = controlScreenRect(DirPortPill);
+    RECT pr = controlScreenRect(mode == 1 ? CustomToken : mode == 2 ? ConnectURL : DirPortPill);
     MONITORINFO mi{sizeof mi};
     GetMonitorInfoW(MonitorFromWindow(mainWindow, MONITOR_DEFAULTTONEAREST), &mi);
-    int w = px(248), h = px(110);
+    int w = px(mode == 0 ? 248 : 480), h = px(110);
     int x = std::clamp<int>(pr.left, mi.rcWork.left + 6, mi.rcWork.right - w - 6);
     int y = pr.bottom + px(6);
     if (y + h > mi.rcWork.bottom - 6)
@@ -221,6 +245,9 @@ void openPortPopover() {
     dialogs.portWindow = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, portClass, L"", WS_POPUP | WS_VISIBLE | WS_CLIPCHILDREN,
                                          x, y, w, h, mainWindow, nullptr, GetModuleHandleW(nullptr), nullptr);
 }
+
+void openPortPopover() { openConnectionPopover(0); }
+void openTextPopover(bool token) { openConnectionPopover(token ? 1 : 2); }
 
 // --- Virtual Display Driver Install Dialog ---
 

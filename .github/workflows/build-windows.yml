@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - main
+      - feat/remote-desktop-controls
     paths:
       - 'windows/**'
       - 'tailrtc/**'

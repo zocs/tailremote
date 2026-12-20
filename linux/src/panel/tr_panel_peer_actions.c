@@ -39,15 +39,15 @@ static bool has_flatpak_app_cb(const char *app_id, void *ctx) {
     return tr_panel_flatpak_app_installed(app_id);
 }
 
-static void launch_peer_url(const char *url) {
-    if (!is_valid_http_url(url)) return;
+bool tr_panel_launch_url(const char *url) {
+    if (!is_valid_http_url(url)) return false;
     char url_buf[300];
     snprintf(url_buf, sizeof(url_buf), "%s", url);
 
     if (tr_proc_find_in_path("omarchy-launch-webapp")) {
         const char *argv[] = { "omarchy-launch-webapp", url_buf, NULL };
         (void)tr_proc_spawn_detached(argv, NULL);
-        return;
+        return true;
     }
 
     char *default_desktop = NULL;
@@ -69,19 +69,20 @@ static void launch_peer_url(const char *url) {
         snprintf(app_arg, sizeof(app_arg), "--app=%s", url_buf);
         const char *argv[] = { "flatpak", "run", choice.target, app_arg, NULL };
         (void)tr_proc_spawn_detached(argv, NULL);
-        return;
+        return true;
     }
     if (choice.kind == TR_PANEL_BROWSER_NATIVE && choice.target) {
         char app_arg[320];
         snprintf(app_arg, sizeof(app_arg), "--app=%s", url_buf);
         const char *argv[] = { choice.target, app_arg, NULL };
         (void)tr_proc_spawn_detached(argv, NULL);
-        return;
+        return true;
     }
 
     const char *argv[] = { "xdg-open", url_buf, NULL };
     const char *unset_display[] = { "DISPLAY", NULL };
     (void)tr_proc_spawn_detached(argv, getenv("WAYLAND_DISPLAY") != NULL ? unset_display : NULL);
+    return true;
 }
 
 typedef struct {
@@ -245,7 +246,7 @@ void tr_panel_action_peer_click(tr_wl_panel_t *p, int idx) {
     if (peer->online && peer->url[0]) {
         if (now < peer->connecting_until_ms) return;
         peer->connecting_until_ms = now + 2200;
-        launch_peer_url(peer->url);
+        tr_panel_launch_url(peer->url);
         p->dirty = true;
     } else if (!peer->online && peer->can_wake) {
         if (now < peer->waking_until_ms || p->wake_thread_active) return;

@@ -42,6 +42,13 @@ struct DirectNetworkConfig: Equatable, Sendable {
         return String(decoding: chars, as: UTF8.self)
     }
 
+    static func isCustomToken(_ token: String) -> Bool {
+        let bytes = Array(token.utf8)
+        return (8...64).contains(bytes.count) && bytes.allSatisfy {
+            (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0) || $0 == 95 || $0 == 45
+        }
+    }
+
     static func isShortToken(_ token: String) -> Bool {
         let bytes = Array(token.utf8)
         guard bytes.count == shortTokenLength else { return false }
@@ -685,5 +692,24 @@ enum LocalKeyStore {
             }
         }
         _ = Darwin.unlink(url.path)
+    }
+}
+
+// Omission preserves a cap; an explicit null pair restores source pixels.
+struct CaptureSizeUpdate {
+    let changed: Bool
+    let size: (width: Int, height: Int)?
+    static let unchanged = CaptureSizeUpdate(changed: false, size: nil)
+    static func parse(_ body: [String: Any]) throws -> CaptureSizeUpdate {
+        guard body["maxWidth"] != nil || body["maxHeight"] != nil else { return .unchanged }
+        guard let width = body["maxWidth"], let height = body["maxHeight"] else {
+            throw PlatformError("Supply maxWidth and maxHeight together.", status: 400)
+        }
+        if width is NSNull && height is NSNull { return CaptureSizeUpdate(changed: true, size: nil) }
+        guard let w = JSONObject.int(body, "maxWidth"), let h = JSONObject.int(body, "maxHeight"),
+              (320...16384).contains(w), (320...16384).contains(h) else {
+            throw PlatformError("Capture dimensions must be 320-16384, or both null.", status: 400)
+        }
+        return CaptureSizeUpdate(changed: true, size: (w, h))
     }
 }

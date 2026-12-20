@@ -9,6 +9,7 @@
 #include <poll.h>
 #include <pthread.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -49,6 +50,7 @@ typedef struct {
 } dnd_output_t;
 
 typedef struct {
+    uint64_t access_epoch;
     struct wl_display *display;
     struct wl_registry *registry;
     struct wl_compositor *compositor;

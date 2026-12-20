@@ -34,6 +34,8 @@ struct MediaTransportSessionSnapshot {
 final class MediaEngine {
     private let backend: TailRTCBackend
     private var sessions: [String: ActiveSession] = [:]
+    private var hostViewOnly = false
+    var onAccessDowngrade: (() -> Void)?
     private var activity: NSObjectProtocol?
     private nonisolated(unsafe) var screenWakeObserver: NSObjectProtocol?
     private nonisolated(unsafe) var displayReconfigRegistered = false
@@ -160,6 +162,7 @@ final class MediaEngine {
             var summary: [String: Any] = [
                 "id": id,
                 "direct": session.direct,
+                "viewOnly": session.viewOnly,
                 "connectionState": snap.connectionState,
                 "iceState": snap.iceState
             ]
@@ -206,9 +209,10 @@ final class MediaEngine {
         case forbidden
     }
 
-    func sessionAccess(sessionID: String, callerIP: String?, direct: Bool) -> SessionAccess {
+    func sessionAccess(sessionID: String, callerIP: String?, direct: Bool, authSession: String? = nil) -> SessionAccess {
         guard let session = sessions[sessionID] else { return .notFound }
         guard session.direct == direct, let callerIP else { return .forbidden }
+        if direct, let owner = session.ownerAuthSession { return owner == authSession ? .allowed : .forbidden }
         if session.ownerClientIP == callerIP { return .allowed }
         if session.viewer?.TailscaleIPs?.contains(where: { $0.lowercased() == callerIP }) == true {
             return .allowed
@@ -217,7 +221,7 @@ final class MediaEngine {
     }
 
     func answer(sdp: String, displayID: CGDirectDisplayID, fps: Int, maxBitrateMbps: Int? = nil, showCursor: Bool = false, codec: String?,
-                preferredCodec: String? = nil, hevcLevel: Int? = nil, maxCaptureSize: (width: Int, height: Int)? = nil, audio: Bool, hostIPs: [String], viewer: TSAccess.Node?, direct: Bool = false, ownerClientIP: String? = nil, switchDirection: Bool, clientID: String? = nil, trace: Bool = false) async throws -> (sessionID: String, sdp: String) {
+                preferredCodec: String? = nil, hevcLevel: Int? = nil, maxCaptureSize: (width: Int, height: Int)? = nil, audio: Bool, hostIPs: [String], viewer: TSAccess.Node?, direct: Bool = false, ownerClientIP: String? = nil, requestedViewOnly: Bool = false, ownerAuthSession: String? = nil, switchDirection: Bool, clientID: String? = nil, trace: Bool = false) async throws -> (sessionID: String, sdp: String) {
         let id = UUID().uuidString
         let transport = try backend.makeSession()
         let capture = MediaCapture(transport: transport)
@@ -233,7 +237,7 @@ final class MediaEngine {
             viewer: viewer,
             direct: direct,
             ownerClientIP: ownerClientIP,
-            clientID: clientID
+            clientID: clientID, ownerAuthSession: ownerAuthSession, requestedViewOnly: requestedViewOnly, hostViewOnly: hostViewOnly
         )
         session.didFinish = { [weak self] in Task { @MainActor in self?.close(sessionID: id) } }
         session.didCaptureStop = { [weak self] in self?.scheduleCaptureRestart() }
@@ -287,9 +291,9 @@ final class MediaEngine {
         }
     }
 
-    func updateStream(sessionID: String, maxBitrateMbps: Int?, updateBitrate: Bool, fps: Int?, showCursor: Bool? = nil) async throws -> Bool {
+    func updateStream(sessionID: String, maxBitrateMbps: Int?, updateBitrate: Bool, fps: Int?, showCursor: Bool? = nil, captureSize: CaptureSizeUpdate = .unchanged) async throws -> Bool {
         guard let session = sessions[sessionID] else { return false }
-        if fps != nil || showCursor != nil {
+        if fps != nil || showCursor != nil || captureSize.changed {
             return try await session.serializedSwitch { [weak self] in
                 guard let self, self.sessions[sessionID] === session else { return false }
                 guard session.transport.updateStream(maxBitrateMbps: maxBitrateMbps, updateBitrate: updateBitrate, fps: fps) else {
@@ -297,7 +301,7 @@ final class MediaEngine {
                 }
                 try await session.waitUntilPrepared()
                 guard self.sessions[sessionID] === session else { return false }
-                try await session.capture.update(fps: fps, showCursor: showCursor)
+                try await session.capture.update(fps: fps, showCursor: showCursor, captureSize: captureSize)
                 return true
             }
         }
@@ -305,12 +309,13 @@ final class MediaEngine {
     }
 
     func switchDisplay(sessionID: String, displayID: CGDirectDisplayID, maxBitrateMbps: Int?, updateBitrate: Bool,
-                       fps: Int?, showCursor: Bool? = nil) async throws -> Bool {
+                       fps: Int?, showCursor: Bool? = nil, captureSize: CaptureSizeUpdate = .unchanged) async throws -> Bool {
         guard let session = sessions[sessionID] else { return false }
         return try await session.serializedSwitch { [weak self] in
             guard let self, self.sessions[sessionID] === session else { return false }
             try await session.waitUntilPrepared()
             guard self.sessions[sessionID] === session else { return false }
+            if captureSize.changed { try await session.capture.update(captureSize: captureSize) }
             if session.capture.stream == nil {
                 try await session.startMissingStream(displayID: displayID, fps: fps, showCursor: showCursor)
             } else {
@@ -334,6 +339,31 @@ final class MediaEngine {
                 try await session.capture.refreshGeometry()
             }
         }
+    }
+
+    func setHostViewOnly(_ value: Bool) {
+        if value && !hostViewOnly { onAccessDowngrade?() }
+        hostViewOnly = value
+        for session in sessions.values { session.setAccess(host: value) }
+    }
+
+    func setRequestedViewOnly(sessionID: String, viewOnly: Bool) -> Bool? {
+        guard let session = sessions[sessionID] else { return nil }
+        if viewOnly && !session.viewOnly { onAccessDowngrade?() }
+        session.setAccess(requested: viewOnly)
+        return session.viewOnly
+    }
+
+    func effectiveViewOnly(sessionID: String) -> Bool? { sessions[sessionID]?.viewOnly }
+
+    func hasRestrictedSession(callerIP: String?, direct: Bool, authSession: String?) -> Bool {
+        sessions.contains { id, session in
+            session.viewOnly && session.direct == direct && (callerIP == nil || sessionAccess(sessionID: id, callerIP: callerIP, direct: direct, authSession: authSession) == .allowed)
+        }
+    }
+
+    func broadcastClipboard(_ text: String) {
+        for session in sessions.values where !session.viewOnly { session.sendMessage(text) }
     }
 
     func broadcast(_ text: String) {
@@ -404,6 +434,10 @@ private final class ActiveSession {
     let direct: Bool
     let ownerClientIP: String?
     let clientID: String?
+    let ownerAuthSession: String?
+    private var requestedViewOnly: Bool
+    private var hostViewOnly: Bool
+    var viewOnly: Bool { requestedViewOnly || hostViewOnly }
     private let controls: PlatformInputSession
 
     var didFinish: (() -> Void)?
@@ -419,7 +453,7 @@ private final class ActiveSession {
     private var cursorTask: Task<Void, Never>?
     private var lastCursorShape: String = "default"
 
-    init(transport: TailRTCSession, capture: MediaCapture, displayID: CGDirectDisplayID, viewer: TSAccess.Node?, direct: Bool, ownerClientIP: String? = nil, clientID: String? = nil) {
+    init(transport: TailRTCSession, capture: MediaCapture, displayID: CGDirectDisplayID, viewer: TSAccess.Node?, direct: Bool, ownerClientIP: String? = nil, clientID: String? = nil, ownerAuthSession: String? = nil, requestedViewOnly: Bool = false, hostViewOnly: Bool = false) {
         self.transport = transport
         self.capture = capture
         self.displayID = displayID
@@ -427,7 +461,18 @@ private final class ActiveSession {
         self.direct = direct
         self.ownerClientIP = ownerClientIP
         self.clientID = clientID
+        self.ownerAuthSession = ownerAuthSession
+        self.requestedViewOnly = requestedViewOnly
+        self.hostViewOnly = hostViewOnly
         self.controls = PlatformInputSession(display: displayID)
+    }
+
+    func setAccess(requested: Bool? = nil, host: Bool? = nil) {
+        let previous = viewOnly
+        if let requested { requestedViewOnly = requested }
+        if let host { hostViewOnly = host }
+        if !previous && viewOnly { controls.releaseHeld() }
+        sendMessage("{\"type\":\"session-access\",\"viewOnly\":\(viewOnly)}")
     }
 
     func setDisplay(_ newDisplayID: CGDirectDisplayID) {
@@ -589,6 +634,11 @@ private final class ActiveSession {
         }
         transport.onDataChannelMessage = { [weak self] data in
             guard let self, !self.closed else { return }
+            if self.viewOnly {
+                if data == Self.pictureReady { self.capture.viewerHasPicture() }
+                else if data == Self.requestKeyframe { self.capture.requestKeyframe() }
+                return
+            }
             if let first = data.first, first >= 0x01 && first <= 0x06 {
                 self.controls.handle(data)
             } else if data == Self.pictureReady {

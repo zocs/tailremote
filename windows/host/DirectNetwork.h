@@ -22,6 +22,8 @@ struct DirectInterface {
 
 bool isValidDirectPort(int port);
 std::string generateDirectToken(std::string* err = nullptr);
+bool isValidCustomDirectToken(std::string_view token);
+std::string generateDirectCookie();
 bool isShortDirectToken(std::string_view token);
 std::string normalizeShortDirectCandidate(std::string_view candidate);
 bool directTokenMatches(std::string_view candidate, std::string_view expected);

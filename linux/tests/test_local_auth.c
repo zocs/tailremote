@@ -109,7 +109,52 @@ static void test_local_key_persistence_and_guards(void) {
     unsetenv("TAILREMOTE_SETTINGS_PATH");
 }
 
+static void test_sharing_settings(void) {
+    assert(tr_settings_is_valid_custom_token("Abcd_123-Token"));
+    assert(!tr_settings_is_valid_custom_token("1234567"));
+    assert(!tr_settings_is_valid_custom_token("12345678 "));
+    assert(!tr_settings_is_valid_custom_token("token/123"));
+    assert(!tr_settings_is_valid_custom_token("tökén123"));
+    char max_token[66];
+    memset(max_token, 'a', 64); max_token[64] = '\0';
+    assert(tr_settings_is_valid_custom_token(max_token));
+    max_token[64] = 'a'; max_token[65] = '\0';
+    assert(!tr_settings_is_valid_custom_token(max_token));
+
+    char directory[] = "/tmp/tr-sharing-XXXXXX";
+    assert(mkdtemp(directory));
+    char path[PATH_MAX];
+    snprintf(path, sizeof(path), "%s/settings.json", directory);
+    assert(setenv("TAILREMOTE_SETTINGS_PATH", path, 1) == 0);
+    tr_direct_settings_t direct;
+    tr_settings_load_direct(&direct);
+    assert(direct.enabled && direct.port == TR_DIRECT_DEFAULT_PORT);
+    assert(tr_settings_load_share_tab_is_direct());
+    assert(!tr_settings_load_view_only());
+    assert(tr_settings_save_view_only(true));
+    assert(tr_settings_load_view_only());
+    assert(tr_settings_save_share_tab_is_direct(false));
+    assert(tr_settings_load_view_only());
+    snprintf(direct.token, sizeof(direct.token), "%s", "Abcd_123-Token");
+    direct.enabled = false;
+    assert(tr_settings_save_direct(&direct));
+    assert(!tr_settings_load_share_tab_is_direct());
+    assert(tr_settings_load_view_only());
+    assert(tr_settings_save_view_only(false));
+    tr_settings_load_direct(&direct);
+    assert(!direct.enabled && strcmp(direct.token, "Abcd_123-Token") == 0);
+    assert(!tr_settings_load_share_tab_is_direct());
+    assert(!tr_settings_load_view_only());
+    unlink(path);
+    char lock_path[PATH_MAX];
+    snprintf(lock_path, sizeof(lock_path), "%s.lock", path);
+    unlink(lock_path);
+    rmdir(directory);
+    unsetenv("TAILREMOTE_SETTINGS_PATH");
+}
+
 int main(void) {
+    test_sharing_settings();
     test_local_key_validation();
     test_local_key_persistence_and_guards();
     printf("test_local_auth: PASS\n");

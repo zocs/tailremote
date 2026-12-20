@@ -137,7 +137,9 @@ enum HTTPFileIO {
 struct HTTPFileBody: Sendable {
     let handle: FileHandle
     let count: Int
-    init(url: URL) throws {
+    let permission: (@Sendable () async throws -> Void)?
+    init(url: URL, permission: (@Sendable () async throws -> Void)? = nil) throws {
+        self.permission = permission
         let fd = Darwin.open(url.path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
         guard fd >= 0 else { throw CocoaError(.fileReadUnknown) }
         var st = stat()
@@ -569,10 +571,12 @@ final class TailHTTPConnection: @unchecked Sendable {
         if let file = response.file {
             var remaining = file.count
             while remaining > 0 {
+                try await file.permission?()
                 let count = min(65536, remaining)
                 let chunk = try await HTTPFileIO.run { try file.handle.read(upToCount: count) }
                 guard let data = chunk, !data.isEmpty else { throw FramingError(status: 500) }
                 try await pacer.pace(bytes: data.count)
+                try await file.permission?()
                 try await send(data); remaining -= data.count
             }
         } else if !response.body.isEmpty { try await send(response.body) }

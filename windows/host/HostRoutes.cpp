@@ -182,7 +182,7 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
     auto& lastSessionErrorAtMs = state.lastSessionErrorAtMs;
     auto& restorePending = state.restorePending;
     auto& idleSince = state.idleSince;
-    auto ownerOf = [isDirect](const Req& r) { return isDirect ? directPeerIP(r) : peerIP(r); };
+    auto ownerOf = [isDirect](const Req& r) { return isDirect ? directCookieOwner(r) : peerIP(r); };
     auto writeLanList = [](MutJsonVal arr, const std::vector<LanInterface>& lans) {
         for (const auto& iface : lans) {
             auto row = arr.pushObj();
@@ -217,6 +217,7 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
         const bool hostLocal = !isDirect && local(r);
         auto outputs = available();
         std::lock_guard lock(mutex);
+        payload.set("viewOnly", state.viewOnly).set("tailscaleEnabled", state.tailscaleEnabled);
         payload.set("name", deviceName())
                .set("platform", "windows")
                .set("deviceType", deviceType())
@@ -253,7 +254,7 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
             auto d = active.session->diagnostics();
             recordSessionDiagLocked(state, d);
             auto item = sessArr.pushObj();
-            item.set("id", sid)
+            item.set("id", sid).set("viewOnly", active.session->viewOnly())
                 .set("direct", active.direct)
                 .set("connectionState", d.connectionState)
                 .set("iceState", d.iceState)

@@ -346,6 +346,7 @@ int tr_panel_run(const tr_panel_config_t *cfg) {
     p.width = TR_PANEL_DEFAULT_W;
     p.height = TR_PANEL_DEFAULT_H;
     p.scale = 1;
+    tr_xkb_init(&p.keyboard_xkb);
     p.running = true;
     p.inotify_fd = -1;
     p.wake_evfd = -1;
@@ -402,7 +403,7 @@ int tr_panel_run(const tr_panel_config_t *cfg) {
             p.probe_mu_init = true;
         }
         atomic_init(&p.probe_stop, false);
-        p.state.peers_scanning = true;
+        p.state.peers_scanning = p.state.share_tab == TR_TAB_TAILSCALE;
         p.next_probe_ms = tr_panel_monotonic_ms();
     }
     if (p.cfg.fuzz_steps > 0) {
@@ -650,6 +651,7 @@ int tr_panel_run(const tr_panel_config_t *cfg) {
     }
 
 cleanup:
+    tr_xkb_destroy(&p.keyboard_xkb);
     tr_panel_cleanup_pending_clips(&p);
     tr_panel_cleanup_refresh(&p);
     tr_panel_cleanup_update(&p);

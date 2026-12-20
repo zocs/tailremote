@@ -1,6 +1,7 @@
 #pragma once
 
 #include "tr_panel_view.h"
+#include "input/tr_input_xkb.h"
 
 #include <limits.h>
 #include <pthread.h>
@@ -62,6 +63,8 @@ typedef struct {
     tr_hit_t hovered;
     tr_hit_t pressed;
     uint32_t kbd_mods;
+    tr_xkb_t keyboard_xkb;
+    uint32_t (*key_get_utf32)(struct xkb_state *, uint32_t);
 
     /* Live Omarchy theme inotify */
     int inotify_fd;
@@ -156,6 +159,8 @@ void tr_panel_poll_wake_result(tr_wl_panel_t *p, int64_t now);
 void tr_panel_cleanup_wake(tr_wl_panel_t *p);
 void tr_panel_poll_update_result(tr_wl_panel_t *p);
 void tr_panel_cleanup_update(tr_wl_panel_t *p);
+void tr_panel_action_commit_token_edit(tr_wl_panel_t *p);
+void tr_panel_action_connect_url(tr_wl_panel_t *p);
 void tr_panel_action_copy_url(tr_wl_panel_t *p);
 void tr_panel_action_copy_direct_url(tr_wl_panel_t *p);
 void tr_panel_relayout(tr_wl_panel_t *p);

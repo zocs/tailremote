@@ -32,6 +32,9 @@ final class HubViewController: NSViewController {
     let shareCard = HubTheme.makeCard(cornerRadius: 14, hasShadow: true)
     let tailscaleCard = TailscaleShareCard()
     let directCard = DirectShareCard()
+    private let viewOnlyCheckbox = NSButton(checkboxWithTitle: "View-only sharing", target: nil, action: nil)
+    private let connectURLField = NSTextField()
+    private let connectURLButton = ModernButton(variant: .primary, compact: true, title: "Connect")
 
     // Devices section
     private let devicesTitleLabel = HubTheme.makeLabel("", size: 12, weight: .semibold, color: .secondaryLabelColor)
@@ -43,6 +46,7 @@ final class HubViewController: NSViewController {
     private let emptyAICopyButton = ModernButton(variant: .secondary, compact: true, title: AppLanguage.shared.t("ai.copy"))
     let peersCard = HubTheme.makeCard(cornerRadius: 14, hasShadow: true)
     private let peersStack = HubTheme.makeStack(orientation: .vertical, alignment: .width, spacing: 0)
+    private var devicesSection: NSStackView!
 
     // Footer
     private let footerBar = ThemedView(style: .footerBar)
@@ -99,8 +103,8 @@ final class HubViewController: NSViewController {
         titlebarContainer.addSubview(titlebarBar)
         rootView.addSubview(titlebarContainer)
 
-        tailscaleTabBtn = ShareTabButton(title: "Tailscale") { [weak self] in self?.model.shareTab = .tailscale }
-        directTabBtn = ShareTabButton(title: "LAN / VPN") { [weak self] in self?.model.shareTab = .direct }
+        tailscaleTabBtn = ShareTabButton(title: "Network settings") { [weak self] in self?.model.shareTab = .tailscale }
+        directTabBtn = ShareTabButton(title: "Sharing") { [weak self] in self?.model.shareTab = .direct }
         titlebarTabsContainer.layer?.cornerRadius = 8
         titlebarTabsContainer.layer?.cornerCurve = .continuous
         let tabsStack = HubTheme.makeStack([tailscaleTabBtn.control, directTabBtn.control], orientation: .horizontal, alignment: .centerY, spacing: 2)
@@ -155,7 +159,15 @@ final class HubViewController: NSViewController {
         shareCard.addSubview(shareCardContent)
         shareCardContent.pinEdges(to: shareCard, inset: 16)
 
-        let shareSection = HubTheme.makeStack([shareTitleLabel, permissionsBanner.view, shareCard], orientation: .vertical, alignment: .width, spacing: 9)
+        viewOnlyCheckbox.target = self
+        viewOnlyCheckbox.action = #selector(viewOnlyChanged(_:))
+        connectURLField.placeholderString = "Paste a TailRemote sharing URL"
+        connectURLField.translatesAutoresizingMaskIntoConstraints = false
+        connectURLButton.onClick = { [weak self] in self?.connectByURL() }
+        let connectRow = HubTheme.makeStack([connectURLField, connectURLButton], orientation: .horizontal, alignment: .centerY, spacing: 8)
+        let connectTitle = HubTheme.makeLabel("Connect to a desktop", size: 12, weight: .semibold, color: .secondaryLabelColor)
+        bodyStack.addArrangedSubview(HubTheme.makeStack([connectTitle, connectRow], orientation: .vertical, alignment: .width, spacing: 9))
+        let shareSection = HubTheme.makeStack([shareTitleLabel, permissionsBanner.view, shareCard, viewOnlyCheckbox], orientation: .vertical, alignment: .width, spacing: 9)
         bodyStack.addArrangedSubview(shareSection)
 
         // Devices section
@@ -182,7 +194,7 @@ final class HubViewController: NSViewController {
         peersCard.addSubview(peersStack)
         peersStack.pinEdges(to: peersCard)
 
-        let devicesSection = HubTheme.makeStack([devicesHeader, emptyCard, peersCard], orientation: .vertical, alignment: .width, spacing: 9)
+        devicesSection = HubTheme.makeStack([devicesHeader, emptyCard, peersCard], orientation: .vertical, alignment: .width, spacing: 9)
         bodyStack.addArrangedSubview(devicesSection)
 
         // 3. Footer Divider & Footer Bar
@@ -231,6 +243,7 @@ final class HubViewController: NSViewController {
     }
 
     private func bindCallbacks() {
+        directCard.onCustomToken = { [weak self] in self?.model.setCustomToken($0) }
         tailscaleCard.onCopyLink = { [weak self] in self?.model.copyURL() }
         tailscaleCard.onCopyErrorForAI = { [weak self] in self?.model.copyTroubleshootingForAI(.tailscale) }
 
@@ -262,11 +275,12 @@ final class HubViewController: NSViewController {
     }
 
     func render(_ state: HubState, force: Bool = false) {
+        viewOnlyCheckbox.state = model.hostViewOnly ? .on : .off
         guard force || state != renderedState else { return }
         renderedState = state
 
         let lang = AppLanguage.shared
-        let permissionsReady = state.screenRecording && state.accessibility
+        let permissionsReady = state.screenRecording && (state.accessibility || state.viewOnly)
 
         // Titlebar tabs & right controls
         let tsActive = state.remoteURL != nil && state.networkError == nil
@@ -309,6 +323,7 @@ final class HubViewController: NSViewController {
         }
 
         // Devices section
+        devicesSection.isHidden = state.shareTab == .direct
         devicesTitleLabel.stringValue = lang.t("devices.title")
         let showSpinner = state.discovering && state.peers.isEmpty
         devicesSpinner.isHidden = !showSpinner
@@ -360,6 +375,20 @@ final class HubViewController: NSViewController {
         launchAtLoginCheckbox.state = state.launchAtLogin ? .on : .off
 
         notifyDesiredHeight()
+    }
+
+    @objc private func viewOnlyChanged(_ sender: NSButton) {
+        model.setHostViewOnly(sender.state == .on)
+    }
+
+    private func connectByURL() {
+        guard let url = URL(string: connectURLField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)),
+              ["http", "https"].contains(url.scheme?.lowercased() ?? ""), url.host != nil else {
+            connectURLField.placeholderString = "Enter a valid http:// or https:// URL"
+            NSSound.beep()
+            return
+        }
+        NSWorkspace.shared.open(url)
     }
 
     private func makeFooterHoverControl(hoverTint: NSColor, hoverAlpha: CGFloat) -> HubActionControl {

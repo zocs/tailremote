@@ -160,19 +160,22 @@ void tr_host_handle_offer(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp
     }
     uint32_t max_capture_w = 0;
     uint32_t max_capture_h = 0;
-    const tr_jv_t *mwv = tr_jv_get(body, "maxWidth");
-    const tr_jv_t *mhv = tr_jv_get(body, "maxHeight");
-    if (tr_jv_is_int(mwv) && tr_jv_is_int(mhv)) {
-        int64_t mw = tr_jv_i64(mwv, 0);
-        int64_t mh = tr_jv_i64(mhv, 0);
-        if (mw >= 320 && mh >= 320 && mw <= 16384 && mh <= 16384) {
-            max_capture_w = (uint32_t)mw;
-            max_capture_h = (uint32_t)mh;
-        }
+    bool has_capture_cap = false;
+    if (!tr_host_parse_capture_cap(body, &max_capture_w, &max_capture_h, &has_capture_cap)) {
+        tr_json_free(body);
+        tailhttp_send_error(conn, 400, "Invalid maxWidth/maxHeight pair", NULL, false);
+        return;
     }
+    const tr_jv_t *view_value = tr_jv_get(body, "viewOnly");
+    if (view_value && !tr_jv_is_bool(view_value)) {
+        tr_json_free(body);
+        tailhttp_send_error(conn, 400, "viewOnly must be a boolean", NULL, false);
+        return;
+    }
+    bool requested_view_only = tr_jv_bool(view_value, false);
 
-    char owner[64];
-    tr_host_get_caller_ip(host, req, is_direct_req, owner, sizeof(owner));
+    char owner[65];
+    tr_host_get_caller_owner(host, req, is_direct_req, owner, sizeof(owner));
 
     /* Check capacity and reserve pending offer before reverse-control probe and display enumeration */
     tr_host_reap_stale_sessions(host);
@@ -317,6 +320,7 @@ void tr_host_handle_offer(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp
         return;
     }
     snprintf(s->owner, sizeof(s->owner), "%s", owner);
+    tr_host_get_caller_ip(host, req, is_direct_req, s->peer_ip, sizeof(s->peer_ip));
     snprintf(s->client_id, sizeof(s->client_id), "%s", client_id);
     snprintf(s->display_id, sizeof(s->display_id), "%s", display_id);
     snprintf(s->host_ip, sizeof(s->host_ip), "%s", host_ips[0]);
@@ -329,6 +333,15 @@ void tr_host_handle_offer(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp
     s->host = host;
     s->created_ms = tr_host_now_ms();
     pthread_mutex_init(&s->media_mu, NULL);
+    pthread_mutex_init(&s->input_mu, NULL);
+    s->requested_view_only = requested_view_only;
+    pthread_mutex_lock(&host->mu);
+    atomic_init(&s->view_only, host->view_only || requested_view_only);
+    if (is_direct_req) {
+        for (int i = 0; i < TR_MAX_AUTH_TRACK; ++i)
+            if (tailhttp_const_time_eq(owner, host->auth_cookies[i])) s->auth_expires_ms = host->auth_cookie_expires_ms[i];
+    }
+    pthread_mutex_unlock(&host->mu);
     atomic_init(&s->force_idr, true);
     atomic_init(&s->connected, false);
     atomic_init(&s->pacer_active, false);
@@ -402,6 +415,7 @@ void tr_host_handle_offer(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp
         tr_host_start_audio(s);
     }
 
+    bool effective_view_only = false;
     char sid_copy[40];
     snprintf(sid_copy, sizeof(sid_copy), "%s", s->id);
 
@@ -418,7 +432,7 @@ void tr_host_handle_offer(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp
     release_pending_offer_locked(host, offer_id, &offer_invalidated, &offer_replaced);
     if (is_direct_req &&
         ((!host->cfg.direct_mode && !host->direct_http) ||
-         host->direct_auth_gen != offer_direct_gen)) {
+         host->direct_auth_gen != offer_direct_gen || s->auth_expires_ms <= tr_host_now_ms())) {
         direct_revoked = true;
     }
     if (!stopping_now && !direct_revoked && !offer_invalidated && !offer_replaced) {
@@ -438,8 +452,10 @@ void tr_host_handle_offer(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp
         for (int i = 0; i < TR_MAX_SESSIONS; ++i) {
             if (!host->sessions[i]) {
                 s->created_ms = tr_host_now_ms();
+                tr_host_set_session_access_locked(s, host->view_only);
                 host->sessions[i] = s;
                 tr_vdisp_on_session_attached(&host->vdisp, s->display_id);
+                effective_view_only = atomic_load(&s->view_only);
                 published = true;
                 tr_host_refresh_idle_inhibit_locked(host);
                 break;
@@ -481,6 +497,7 @@ void tr_host_handle_offer(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp
     tr_jb_obj_begin(&jb);
     tr_jb_kv_str(&jb, "sessionID", sid_copy);
     tr_jb_kv_str(&jb, "sdp", answer_sdp);
+    tr_jb_kv_bool(&jb, "viewOnly", effective_view_only);
     tr_jb_obj_end(&jb);
     size_t jlen = 0;
     char *json = tr_jb_take(&jb, &jlen);

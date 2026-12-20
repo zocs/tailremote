@@ -182,8 +182,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     self.mainWindow?.model.refreshLocal()
                 }
                 self.updater.startAutomaticChecks()
-                self.startTailnetObservers()
-                await self.connectTailnet()
+                if UserDefaults.standard.string(forKey: "ShareTab") == "tailscale" {
+                    self.startTailnetObservers()
+                    await self.connectTailnet()
+                }
             } catch {
                 self.startupError = error.localizedDescription
             }
@@ -389,6 +391,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func menuWillOpen(_ menu: NSMenu) {
+        guard UserDefaults.standard.string(forKey: "ShareTab") == "tailscale" else { return }
         menuDiscoveryGen &+= 1
         openMenu = menu
         let gen = menuDiscoveryGen

@@ -137,10 +137,25 @@ std::string normalizeShortDirectCandidate(std::string_view candidate) {
     return out;
 }
 
+bool isValidCustomDirectToken(std::string_view token) {
+    if (token.size() < 8 || token.size() > 64) return false;
+    for (unsigned char c : token)
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+              (c >= '0' && c <= '9') || c == '_' || c == '-')) return false;
+    return true;
+}
+std::string generateDirectCookie() {
+    uint8_t bytes[32]{};
+    if (BCryptGenRandom(nullptr, bytes, sizeof(bytes), BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0) return {};
+    constexpr char hex[] = "0123456789abcdef";
+    std::string out;
+    for (auto b : bytes) { out += hex[b >> 4]; out += hex[b & 15]; }
+    return out;
+}
 bool directTokenMatches(std::string_view candidate, std::string_view expected) {
-    if (isShortDirectToken(expected)) {
-        return constantTimeEqual(normalizeShortDirectCandidate(candidate), expected);
-    }
+    // Generated six-character Crockford codes retain their legacy entry behavior.
+    // Custom tokens have a minimum length of eight and always compare exactly.
+    if (isShortDirectToken(expected)) return constantTimeEqual(normalizeShortDirectCandidate(candidate), expected);
     return constantTimeEqual(candidate, expected);
 }
 
@@ -156,7 +171,7 @@ DirectConfig loadDirectConfig() {
     DirectConfig cfg;
     auto doc = settings::read();
     auto sub = doc["directNetwork"];
-    if (!sub.isObject()) return cfg;
+    if (!sub.isObject()) { cfg.enabled = true; return cfg; }
     cfg.enabled = sub.boolean("enabled", false);
     int port = sub.i32("port", int(DirectConfig::kDefaultPort));
     cfg.port = isValidDirectPort(port) ? static_cast<uint16_t>(port) : DirectConfig::kDefaultPort;

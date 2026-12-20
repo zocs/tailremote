@@ -71,6 +71,7 @@ enum ID {
     TsOpenConsole = 31,
     TsCopyAiBtn = 32,
     DirCopyAiBtn = 33,
+    SharingAccess = 34, ConnectURL = 35, CustomToken = 36,
     StatusLabel, SectionLabel, HostLabel, HintLabel, DirectTitle, DirectSubtitle, NoInterface,
     PeersTitle, EmptyLabel, FirstPeer
 };
@@ -188,6 +189,7 @@ struct PopupMenuItem {
 UINT showPopupMenu(HWND owner, int screenX, int screenY, const std::vector<PopupMenuItem> &items);
 LRESULT CALLBACK portProc(HWND w, UINT msg, WPARAM a, LPARAM b);
 void openPortPopover();
+void openTextPopover(bool token);
 void applyPortFromPopover();
 LRESULT CALLBACK vddProc(HWND w, UINT msg, WPARAM a, LPARAM b);
 void openVddDialog();

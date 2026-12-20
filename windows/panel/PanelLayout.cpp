@@ -60,15 +60,11 @@ std::wstring getText(HWND h) {
 }
 
 ShareTab loadShareTab() {
-    if (panel::isIsolated())
-        return ShareTab::Tailscale;
-    wchar_t buf[32]{};
-    DWORD sz = sizeof buf;
-    if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\TailRemote", L"ShareTab", RRF_RT_REG_SZ, nullptr, buf, &sz) ==
-            ERROR_SUCCESS &&
-        _wcsicmp(buf, L"direct") == 0)
-        return ShareTab::Direct;
-    return ShareTab::Tailscale;
+    if (panel::isIsolated()) return ShareTab::Direct;
+    wchar_t buf[32]{}; DWORD sz = sizeof buf;
+    if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\TailRemote", L"ShareTab", RRF_RT_REG_SZ, nullptr, buf, &sz) == ERROR_SUCCESS)
+        return _wcsicmp(buf, L"tailscale") == 0 ? ShareTab::Tailscale : ShareTab::Direct;
+    return ShareTab::Direct;
 }
 
 void saveShareTab(ShareTab tab) {
@@ -202,7 +198,9 @@ void layout() {
     put(WinCloseBtn, width - 44, 8, 36, 32);
 
     // Scrollable middle content (Share This PC + My Devices)
-    putScrollable(SectionLabel, 22, 54, width - 44, 20);
+    putScrollable(SectionLabel, 22, 54, 104, 20);
+    putScrollable(ConnectURL, 130, 52, 104, 24);
+    putScrollable(SharingAccess, width - 122, 52, 100, 24);
 
     // Tailscale card controls (card x = 20..width-20, h = 120; QR = 88x88 with exact 16dip top/bottom/right)
     int cardTop = 82;
@@ -243,6 +241,7 @@ void layout() {
     putScrollable(NoInterface, 36, cardTop + 92 + dirErrShift, std::min(260, width - 160), 20);
     putScrollable(DirCopyBtn, 36, cardTop + 127 + dirErrShift, 116, 30);
     putScrollable(DirResetBtn, 160, cardTop + 127 + dirErrShift, 34, 30);
+    putScrollable(CustomToken, 202, cardTop + 127 + dirErrShift, 94, 30);
     putScrollable(DirQrBtn, width - 36 - 88, cardTop + 78 + dirErrShift, 88, 88);
 
     layoutDevices();
@@ -419,11 +418,15 @@ void render(bool forceLayout) {
     const bool showDirect = (shareTab == ShareTab::Direct);
     const bool showExpanded = showDirect && model.directEnabled;
     const bool hasDirectErr = !model.directError.empty();
-    set(DirectTitle, T(tv::i18n::Key::DirectCardTitle));
+    set(DirectTitle, L"Sharing");
+    set(SharingAccess, model.viewOnly ? L"View only: On" : L"View only: Off");
+    set(ConnectURL, L"Connect by URL");
+    set(CustomToken, L"Access token");
+    showIfChanged(CustomToken, showExpanded);
     set(DirPortPill, L":" + std::to_wstring(model.directPort));
     std::wstring sub = hasDirectErr        ? T(tv::i18n::Key::AiDirectFailed)
-                     : model.directEnabled ? T(tv::i18n::Key::DirectSubtitleActive)
-                                           : T(tv::i18n::Key::DirectSubtitleInactive);
+                     : model.directEnabled ? L"Sharing is on. Connect with the sharing URL."
+                                           : L"Start sharing to connect from another desktop.";
     set(DirectSubtitle, sub);
     set(DirCopyAiBtn, T(dirAiCopied ? tv::i18n::Key::AiCopiedBtn : tv::i18n::Key::AiCopyBtn));
     set(DirCopyBtn, T(directCopied ? tv::i18n::Key::BtnCopied : tv::i18n::Key::BtnCopyLink));

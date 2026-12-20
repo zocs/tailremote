@@ -66,6 +66,13 @@ public:
     bool expired() const;
     void displayChanged();
     void sendMessage(const std::string& text);
+    void sendClipboardMessage(const std::string& text);
+    friend struct SessionAccessTestAccess;
+    bool viewOnly() const { return viewOnly_.load(std::memory_order_acquire); }
+    void setAccess(bool hostViewOnly, bool requestedViewOnly);
+    bool requestedViewOnly() const { return requestedViewOnly_.load(std::memory_order_acquire); }
+    bool updateResolution(int maxWidth, int maxHeight);
+
 
 private:
     friend struct SessionBitrateTestAccess;
@@ -81,6 +88,11 @@ private:
     void startVideoLocked(VideoCodec codec, H264Profile h264Profile, CaptureFitPolicy fitPolicy, bool hdr = false);
     void syncAudioLocked(bool wantAudio);
 
+    std::mutex accessMutex_;
+    std::atomic_bool viewOnly_{false}, requestedViewOnly_{false};
+    VideoCodec activeCodec_ = VideoCodec::H264;
+    H264Profile activeProfile_{};
+    bool activeHdr_ = false;
     Rtc& rtc_;
     Display display_;
     Input input_;

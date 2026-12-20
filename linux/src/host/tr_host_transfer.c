@@ -277,27 +277,40 @@ typedef struct {
     tailhttp_conn_t *conn;
     uint64_t bytes;
     bool ok;
+    bool access_denied;
+    tr_host_t *host;
+    const tailhttp_req_t *req;
+    bool direct;
+    bool local;
 } upload_write_ctx_t;
 
 static bool upload_write_chunk(const uint8_t *data, size_t len, void *userdata) {
     upload_write_ctx_t *ctx = (upload_write_ctx_t *)userdata;
     if (ctx->fd < 0) return true;
     tailhttp_pacer_pace(ctx->conn, len, true);
+    pthread_mutex_lock(&ctx->host->access_mu);
+    if (!tr_host_request_can_control(ctx->host, ctx->req, ctx->direct, ctx->local)) {
+        ctx->access_denied = true;
+        pthread_mutex_unlock(&ctx->host->access_mu);
+        return false;
+    }
     size_t off = 0;
     while (off < len) {
         ssize_t w = write(ctx->fd, data + off, len - off);
         if (w < 0) {
             if (errno == EINTR) continue;
             ctx->ok = false;
+            pthread_mutex_unlock(&ctx->host->access_mu);
             return false;
         }
         off += (size_t)w;
         ctx->bytes += (uint64_t)w;
     }
+    pthread_mutex_unlock(&ctx->host->access_mu);
     return true;
 }
 
-void tr_host_handle_upload(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp_req_t *req) {
+void tr_host_handle_upload(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp_req_t *req, bool direct, bool local) {
     const char *filename = tailhttp_header(req, "X-Filename");
     const char *rel_path = tailhttp_header(req, "X-Relative-Path");
     const char *transfer_id = tailhttp_header(req, "X-Transfer-Id");
@@ -313,6 +326,12 @@ void tr_host_handle_upload(tr_host_t *host, tailhttp_conn_t *conn, const tailhtt
         else if (strcasecmp(dest_hdr, "folder") == 0) dest = "folder";
     }
 
+    pthread_mutex_lock(&host->access_mu);
+    if (!tr_host_request_can_control(host, req, direct, local)) {
+        pthread_mutex_unlock(&host->access_mu);
+        tailhttp_send_error(conn, 403, "Session is view-only", "view-only", false);
+        return;
+    }
     tr_upload_handle_t uh;
     int status = 500;
     char err[256] = {0};
@@ -320,19 +339,33 @@ void tr_host_handle_upload(tr_host_t *host, tailhttp_conn_t *conn, const tailhtt
                                  filename ? filename : "file",
                                  dest, rel_path, transfer_id, dest_path, is_dir,
                                  &uh, &status, err, sizeof(err)) != 0) {
+        pthread_mutex_unlock(&host->access_mu);
         tailhttp_send_error(conn, status, err[0] ? err : "Upload failed", NULL, false);
         return;
     }
 
-    upload_write_ctx_t wctx = { .fd = uh.fd, .conn = conn, .bytes = 0, .ok = true };
+    pthread_mutex_unlock(&host->access_mu);
+    upload_write_ctx_t wctx = { .fd = uh.fd, .conn = conn, .bytes = 0, .ok = true,
+        .host = host, .req = req, .direct = direct, .local = local };
     int stream_rc = tailhttp_stream_body(conn, upload_write_chunk, &wctx);
     if (stream_rc != 0 || !wctx.ok) {
         tr_transfer_abort_upload(host->transfer, &uh);
-        tailhttp_send_error(conn, 500, "File upload failed", NULL, false);
+        tailhttp_send_error(conn, wctx.access_denied ? 403 : 500,
+                            wctx.access_denied ? "Session is view-only" : "File upload failed",
+                            wctx.access_denied ? "view-only" : NULL, false);
         return;
     }
 
-    if (tr_transfer_finish_upload(host->transfer, &uh) != 0) {
+    pthread_mutex_lock(&host->access_mu);
+    if (!tr_host_request_can_control(host, req, direct, local)) {
+        tr_transfer_abort_upload(host->transfer, &uh);
+        pthread_mutex_unlock(&host->access_mu);
+        tailhttp_send_error(conn, 403, "Session is view-only", "view-only", false);
+        return;
+    }
+    int finish_rc = tr_transfer_finish_upload(host->transfer, &uh);
+    pthread_mutex_unlock(&host->access_mu);
+    if (finish_rc != 0) {
         tailhttp_send_error(conn, 500, "File upload failed", NULL, false);
         return;
     }

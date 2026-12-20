@@ -13,6 +13,9 @@ typedef enum {
     TR_WL_DND_UNAVAILABLE = -1, /* Wayland DnD protocols unavailable or timed out */
 } tr_wl_dnd_result_t;
 
+/* Cancel unfinished remote drops after access is restricted. */
+void tr_wayland_dnd_cancel_pending(void);
+
 /*
  * Perform a native Wayland drag-and-drop (wl_data_device.start_drag with
  * text/uri-list) at normalized coordinates (norm_x, norm_y) in [0, 1] on the

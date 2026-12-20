@@ -1,4 +1,5 @@
 #include "tr_host_internal.h"
+#include "tr_wayland_dnd.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -30,10 +31,29 @@ bool tr_host_parse_bitrate_limit(const tr_jv_t *obj, uint32_t *out) {
     return true;
 }
 
+void tr_host_set_session_access_locked(tr_session_t *s, bool host_view_only) {
+    pthread_mutex_lock(&s->input_mu);
+    bool effective = host_view_only || s->requested_view_only;
+    bool previous = atomic_exchange(&s->view_only, effective);
+    if (effective && !previous) {
+        tr_input_t *in = s->input ? s->input : s->host->input;
+        if (in) tr_input_release_all(in);
+        s->last_pointer_seq = 0;
+        tr_wayland_dnd_cancel_pending();
+    }
+    pthread_mutex_unlock(&s->input_mu);
+    if (s->rtc) {
+        const char *message = effective
+            ? "{\"type\":\"session-access\",\"viewOnly\":true}"
+            : "{\"type\":\"session-access\",\"viewOnly\":false}";
+        tailrtc_send_datachannel(s->rtc, message, strlen(message));
+    }
+}
+
 void tr_host_handle_control_state(tr_host_t *host, tailhttp_conn_t *conn,
                                   const tailhttp_req_t *req, bool is_direct_req) {
-    char caller[64];
-    tr_host_get_caller_ip(host, req, is_direct_req, caller, sizeof(caller));
+    char caller[65];
+    tr_host_get_caller_owner(host, req, is_direct_req, caller, sizeof(caller));
     bool active = false;
     bool need_wake = false;
     tr_session_t *to_close[TR_MAX_SESSIONS];
@@ -105,8 +125,42 @@ void tr_host_handle_session_routes(tr_host_t *host, tailhttp_conn_t *conn,
         snprintf(sid, sizeof(sid), "%s", rest);
     }
 
-    char owner[64];
-    tr_host_get_caller_ip(host, req, is_direct_req, owner, sizeof(owner));
+    char owner[65];
+    tr_host_get_caller_owner(host, req, is_direct_req, owner, sizeof(owner));
+
+    const char *session_header = tailhttp_header(req, "X-TailRemote-Session");
+    if (session_header && strcmp(session_header, sid) != 0) {
+        tailhttp_send_error(conn, 403, "Session ownership required", NULL, false);
+        return;
+    }
+    if (strcmp(req->method, "POST") == 0 && strcmp(sub, "/access") == 0) {
+        tr_jv_t *body = tr_json_parse(req->body ? req->body : "", req->body_len);
+        const tr_jv_t *value = tr_jv_get(body, "viewOnly");
+        if (!tr_jv_is_bool(value)) {
+            tr_json_free(body);
+            tailhttp_send_error(conn, 400, "viewOnly must be a boolean", NULL, false);
+            return;
+        }
+        pthread_mutex_lock(&host->access_mu);
+        pthread_mutex_lock(&host->mu);
+        tr_session_t *s = find_session_locked(host, sid, owner);
+        if (!s) {
+            pthread_mutex_unlock(&host->mu);
+            pthread_mutex_unlock(&host->access_mu);
+            tr_json_free(body);
+            tailhttp_send_error(conn, 404, "Session closed", NULL, false);
+            return;
+        }
+        s->requested_view_only = tr_jv_bool(value, false);
+        tr_host_set_session_access_locked(s, host->view_only);
+        bool effective = atomic_load(&s->view_only);
+        pthread_mutex_unlock(&host->mu);
+        pthread_mutex_unlock(&host->access_mu);
+        tr_json_free(body);
+        const char *response = effective ? "{\"viewOnly\":true}" : "{\"viewOnly\":false}";
+        tailhttp_send_json(conn, 200, response, strlen(response), NULL);
+        return;
+    }
 
     if (strcmp(req->method, "DELETE") == 0 && sub[0] == '\0') {
         bool need_wake = false;
@@ -240,6 +294,13 @@ void tr_host_handle_session_routes(tr_host_t *host, tailhttp_conn_t *conn,
             tailhttp_send_error(conn, 400, "Invalid JSON body", NULL, false);
             return;
         }
+        uint32_t cap_width = 0, cap_height = 0;
+        bool has_capture_cap = false;
+        if (!tr_host_parse_capture_cap(body, &cap_width, &cap_height, &has_capture_cap)) {
+            tr_json_free(body);
+            tailhttp_send_error(conn, 400, "maxWidth/maxHeight must be a pair from 320 to 16384 or both null", NULL, false);
+            return;
+        }
         pthread_mutex_lock(&host->mu);
         tr_session_t *s = find_session_locked(host, sid, owner);
         if (!s) {
@@ -259,9 +320,14 @@ void tr_host_handle_session_routes(tr_host_t *host, tailhttp_conn_t *conn,
         const tr_jv_t *sc = tr_jv_get(body, "showCursor");
         bool has_cursor = tr_jv_is_bool(sc);
 
-        if (has_fps || has_bitrate || has_cursor) {
+        if (has_fps || has_bitrate || has_cursor || has_capture_cap) {
             pthread_mutex_lock(&s->media_mu);
             if (has_fps) s->fps = new_fps;
+            if (has_capture_cap) {
+                s->max_capture_width = cap_width;
+                s->max_capture_height = cap_height;
+                atomic_store(&s->force_idr, true);
+            }
             if (has_bitrate) {
                 s->max_bitrate_bps = new_cap;
                 if (s->target_bitrate_bps > new_cap) {
@@ -298,6 +364,23 @@ void tr_host_handle_session_routes(tr_host_t *host, tailhttp_conn_t *conn,
             tailhttp_send_error(conn, 400, "Missing displayId", NULL, false);
             return;
         }
+        uint32_t cap_width = 0, cap_height = 0;
+        bool has_capture_cap = false;
+        if (!tr_host_parse_capture_cap(body, &cap_width, &cap_height, &has_capture_cap)) {
+            tr_json_free(body);
+            tailhttp_send_error(conn, 400, "maxWidth/maxHeight must be a pair from 320 to 16384 or both null", NULL, false);
+            return;
+        }
+        tr_display_t available[TR_MAX_DISPLAYS];
+        int display_count = tr_capture_list_displays(available, TR_MAX_DISPLAYS);
+        bool existing_display = false;
+        for (int i = 0; i < display_count; ++i)
+            if (strcmp(available[i].id, disp_id) == 0) existing_display = true;
+        if (!existing_display) {
+            tr_json_free(body);
+            tailhttp_send_error(conn, 404, "Display unavailable", NULL, false);
+            return;
+        }
         pthread_mutex_lock(&host->mu);
         tr_session_t *s = find_session_locked(host, sid, owner);
         if (!s) {
@@ -309,11 +392,32 @@ void tr_host_handle_session_routes(tr_host_t *host, tailhttp_conn_t *conn,
         int new_fps = 0;
         const tr_jv_t *fv = tr_jv_get(body, "fps");
         bool has_fps = fv && tr_host_parse_valid_fps(fv, &new_fps);
+        uint32_t new_bitrate = 0;
+        bool has_bitrate = tr_jv_bool(tr_jv_get(body, "updateBitrate"), false);
+        if (has_bitrate && !tr_host_parse_bitrate_limit(body, &new_bitrate)) {
+            pthread_mutex_unlock(&host->mu);
+            tr_json_free(body);
+            tailhttp_send_error(conn, 400, "Invalid maxBitrateMbps", NULL, false);
+            return;
+        }
         pthread_mutex_lock(&s->media_mu);
+        if (has_bitrate) {
+            s->max_bitrate_bps = new_bitrate;
+            if (s->target_bitrate_bps > new_bitrate) {
+                s->target_bitrate_bps = new_bitrate;
+                if (s->enc) tr_encoder_set_bitrate(s->enc, new_bitrate);
+            }
+        }
         if (has_fps) s->fps = new_fps;
+        if (has_capture_cap) {
+            s->max_capture_width = cap_width;
+            s->max_capture_height = cap_height;
+            atomic_store(&s->force_idr, true);
+        }
         tr_capture_t *old_cap = s->cap;
         s->cap = NULL;
         pthread_mutex_unlock(&s->media_mu);
+        if (has_bitrate && s->rtc) tailrtc_set_bitrate_limits(s->rtc, 300000u, new_bitrate);
         if (old_cap) {
             tr_capture_stop(old_cap);
             tr_capture_destroy(old_cap);

@@ -361,6 +361,12 @@ if(BUILD_TESTING)
     pthread
   )
 
+  add_executable(test_remote_controls tests/test_remote_controls.c src/tr_json.c)
+  target_include_directories(test_remote_controls PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+  target_compile_definitions(test_remote_controls PRIVATE _GNU_SOURCE)
+  target_compile_options(test_remote_controls PRIVATE -Wall -Wextra -Werror)
+  add_test(NAME test_remote_controls COMMAND test_remote_controls)
+
   add_executable(test_tailhttp_guards
     tests/test_tailhttp_guards.c
     src/tr_json.c

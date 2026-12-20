@@ -1,7 +1,8 @@
 import { codecName, createHevcFallbackTracker, createJitterBufferController, hasMain10HEVC, isHevcDecodeFailure, setViewerOffer, sortVideoCodecs, supportsEfficientHEVC } from './codec.js';
 export { codecName, createHevcFallbackTracker, isHevcDecodeFailure };
-import { api, getClientId } from './api.js';
-import { resolveOfferMaxSize } from './display-mode.js';
+import { api, getClientId, setApiSessionProvider } from './api.js';
+import { streamSize } from './stream-settings.js';
+import { applySessionAccess } from './viewer-access.js';
 import { t } from './i18n.js';
 import { inputSender } from './input.js';
 import {
@@ -134,7 +135,9 @@ export function initSession({
   getInput,
   getTransfer,
   overlay,
+  onAccessChange,
 }) {
+  setApiSessionProvider(() => current);
   const ov = () => overlay || getOverlay();
   const video = $('screen');
   const stage = $('stage');
@@ -322,6 +325,26 @@ export function initSession({
         },
         audio: prefs.audio,
         id: null,
+        viewOnly: Boolean(host.viewOnly || prefs.viewOnly),
+        hostViewOnly: Boolean(host.viewOnly),
+      };
+      const sendInput = session.sendInput;
+      session.sendInput = (event) => session.viewOnly ? false : sendInput(event);
+      session.sendInput.cancelPending = sendInput.cancelPending;
+      session.applyAccess = (value) => {
+        applySessionAccess(session, value, {
+          releaseInput: () => getInput()?.releaseAll(),
+          resetTransfer: () => getTransfer?.()?.resetSession?.(),
+          onChange: onAccessChange,
+        });
+      };
+      session.setViewOnly = async (value) => {
+        if (value) session.applyAccess(true);
+        if (!session.id) return;
+        const result = await api('/api/sessions/' + encodeURIComponent(session.id) + '/access', 'POST', { viewOnly: value });
+        if (current !== session) return;
+        session.hostViewOnly = Boolean(result.viewOnly && !value);
+        session.applyAccess(Boolean(result.viewOnly || getPrefs()?.viewOnly));
       };
       current = session;
       ov()?.startSlowConnectDiag(session);
@@ -346,6 +369,11 @@ export function initSession({
         if (typeof data === 'string' && data.startsWith('{')) {
           try {
             const msg = JSON.parse(data);
+            if (msg?.type === 'session-access' && typeof msg.viewOnly === 'boolean') {
+              session.hostViewOnly = Boolean(msg.viewOnly && !getPrefs()?.viewOnly);
+              session.applyAccess(Boolean(msg.viewOnly || getPrefs()?.viewOnly));
+              return;
+            }
             if (msg?.type === 'host-update-state' && current === session) {
               ov()?.receiveHostUpdate(msg.update);
               return;
@@ -600,8 +628,9 @@ export function initSession({
         audio: prefs.audio,
         showCursor: false,
         clientId: getClientId(),
+        viewOnly: Boolean(prefs.viewOnly),
       };
-      if (prefs.dataSaver) request.maxBitrateMbps = 3;
+      request.maxBitrateMbps = prefs.maxBitrateMbps ?? (prefs.dataSaver ? 3 : null);
       if (prefs.codec !== 'auto') request.codec = prefs.codec;
       if (preferHdr) {
         request.hdr = true;
@@ -610,7 +639,7 @@ export function initSession({
       else if (hevcAutoFallback && prefs.codec === 'auto') request.preferredCodec = 'H264';
       if (offerMeta?.hevcLevel) request.hevcLevel = offerMeta.hevcLevel;
       if (switchDirection) request.switchDirection = true;
-      const maxSize = resolveOfferMaxSize(touchViewer, streamGeometry, Boolean(prefs.dataSaver));
+      const maxSize = streamSize(prefs, streamGeometry, touchViewer);
       if (maxSize) {
         request.maxWidth = maxSize.maxWidth;
         request.maxHeight = maxSize.maxHeight;
@@ -621,6 +650,8 @@ export function initSession({
         retire(session);
         return;
       }
+      session.hostViewOnly = Boolean(answer.viewOnly && !prefs.viewOnly);
+      session.applyAccess(Boolean(answer.viewOnly || prefs.viewOnly || host.viewOnly));
       await pc.setRemoteDescription({ type: 'answer', sdp: answer.sdp });
       if (generation !== version) return;
       $('sound').disabled = false;

@@ -179,8 +179,8 @@ enum {
     TR_PANEL_DEFAULT_W = 460,
     TR_PANEL_MIN_W     = 380,
     TR_PANEL_MAX_W     = 560,
-    TR_PANEL_DEFAULT_H = 532,
-    TR_PANEL_MIN_H     = 448,
+    TR_PANEL_DEFAULT_H = 580,
+    TR_PANEL_MIN_H     = 532,
     TR_PANEL_MAX_H     = 680,
     TR_OUTER_MARGIN    = 18,
     TR_CARD_RADIUS     = 14,
@@ -211,6 +211,10 @@ typedef enum {
     TR_HIT_AI_FIX,
     TR_HIT_QR_BADGE,
     TR_HIT_DIRECT_TOGGLE,
+    TR_HIT_DIRECT_TOKEN,
+    TR_HIT_VIEW_ONLY,
+    TR_HIT_CONNECT_URL,
+    TR_HIT_CONNECT,
     TR_HIT_DIRECT_PORT,
     TR_HIT_DIRECT_ADDR,
     TR_HIT_DIRECT_COPY,
@@ -245,6 +249,10 @@ typedef struct {
     tr_rect_t copy_btn;
     /* Direct Network (LAN / VPN) tab controls */
     tr_rect_t direct_toggle;
+    tr_rect_t direct_token;
+    tr_rect_t view_only;
+    tr_rect_t connect_url;
+    tr_rect_t connect_btn;
     tr_rect_t direct_port_pill;
     tr_rect_t direct_addr;
     tr_rect_t direct_copy;

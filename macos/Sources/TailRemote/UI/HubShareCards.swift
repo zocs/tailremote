@@ -409,6 +409,9 @@ final class DirectShareCard: NSObject {
     var onSelectAddress: ((String) -> Void)?
     var onCopyLink: (() -> Void)?
     var onRotateToken: (() -> Void)?
+    var onCustomToken: ((String) -> Void)?
+    private let customTokenField = NSTextField()
+    private let customTokenButton = ModernButton(variant: .secondary, compact: true, title: "Set token")
     var onSetPort: ((UInt16, @escaping @MainActor (String?) -> Void) -> Void)?
     var onCopyErrorForAI: (() -> Void)? {
         get { aiCopyButton.onClick }
@@ -519,6 +522,15 @@ final class DirectShareCard: NSObject {
         rotateButton.onClick = { [weak self] in self?.onRotateToken?() }
 
         let buttonRow = HubTheme.makeStack([copyButton, rotateButton], orientation: .horizontal, alignment: .centerY, spacing: 8)
+        customTokenField.placeholderString = "Custom token (8–64 letters, digits, _ or -)"
+        customTokenField.translatesAutoresizingMaskIntoConstraints = false
+        customTokenButton.onClick = { [weak self] in
+            guard let self else { return }
+            let token = self.customTokenField.stringValue
+            guard DirectNetworkConfig.isCustomToken(token) else { NSSound.beep(); return }
+            self.onCustomToken?(token)
+        }
+        let tokenRow = HubTheme.makeStack([customTokenField, customTokenButton], orientation: .horizontal, alignment: .centerY, spacing: 8)
         let leftControls = HubTheme.makeStack([noInterfaceLabel, interfacePicker, buttonRow], orientation: .vertical, alignment: .width, spacing: 12)
         leftControls.setContentHuggingPriority(.defaultHigh, for: .horizontal)
         let bodyRow = HubTheme.makeStack([leftControls, HubTheme.makeSpacer(minWidth: 8, priority: .init(1)), qrBadge.view], orientation: .horizontal, alignment: .centerY, spacing: 14)
@@ -530,7 +542,7 @@ final class DirectShareCard: NSObject {
         aiRow.addArrangedSubview(HubTheme.makeSpacer(priority: .init(1)))
         aiRow.isHidden = true
 
-        let rootStack = HubTheme.makeStack([topRow, aiRow, expandedStack], orientation: .vertical, alignment: .width, spacing: 12)
+        let rootStack = HubTheme.makeStack([topRow, tokenRow, aiRow, expandedStack], orientation: .vertical, alignment: .width, spacing: 12)
         view.addSubview(rootStack)
         rootStack.pinEdges(to: view)
     }

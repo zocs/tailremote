@@ -93,6 +93,7 @@ void put(int id, int x, int y, int w, int ht);
 void set(int id, const std::wstring &s);
 ShareTab loadShareTab();
 void saveShareTab(ShareTab tab);
+void openTextPopover(bool token);
 
 // PanelLayout.cpp
 bool isTailscaleHttpsRequired();

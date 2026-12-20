@@ -2,6 +2,8 @@
 #include "xdg-shell-client-protocol.h"
 
 #include <math.h>
+#include <dlfcn.h>
+#include <sys/mman.h>
 #include <string.h>
 #include <unistd.h>
 #include <wayland-client.h>
@@ -289,7 +291,19 @@ static const struct wl_pointer_listener g_pointer_listener = {
 
 static void on_keyboard_keymap(void *data, struct wl_keyboard *kbd, uint32_t format,
                                int32_t fd, uint32_t size) {
-    (void)data; (void)kbd; (void)format; (void)size;
+    (void)kbd;
+    tr_wl_panel_t *p = (tr_wl_panel_t *)data;
+    if (fd >= 0 && format == WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1 && size > 1 && size <= TR_XKB_MAX_KEYMAP_BYTES) {
+        const char *map = mmap(NULL, size, PROT_READ, MAP_PRIVATE, fd, 0);
+        if (map != MAP_FAILED) {
+            size_t length = map[size - 1] == '\0' ? size - 1 : size;
+            if (tr_xkb_load_keymap(&p->keyboard_xkb, map, length, NULL) >= 0) {
+                void *symbol = dlsym(p->keyboard_xkb.api.dl_handle, "xkb_state_key_get_utf32");
+                memcpy(&p->key_get_utf32, &symbol, sizeof(p->key_get_utf32));
+            }
+            munmap((void *)map, size);
+        }
+    }
     if (fd >= 0) close(fd);
 }
 
@@ -308,9 +322,11 @@ static void on_keyboard_leave(void *data, struct wl_keyboard *kbd, uint32_t seri
 static void on_keyboard_modifiers(void *data, struct wl_keyboard *kbd, uint32_t serial,
                                   uint32_t depressed, uint32_t latched, uint32_t locked,
                                   uint32_t group) {
-    (void)kbd; (void)serial; (void)latched; (void)locked; (void)group;
+    (void)kbd; (void)serial;
     tr_wl_panel_t *p = (tr_wl_panel_t *)data;
     p->kbd_mods = depressed;
+    if (p->keyboard_xkb.state && p->keyboard_xkb.api.state_update_mask)
+        p->keyboard_xkb.api.state_update_mask(p->keyboard_xkb.state, depressed, latched, locked, 0, 0, group);
 }
 
 static int keycode_to_digit(uint32_t key) {
@@ -327,6 +343,35 @@ static void on_keyboard_key(void *data, struct wl_keyboard *kbd, uint32_t serial
     (void)kbd; (void)serial; (void)time;
     tr_wl_panel_t *p = (tr_wl_panel_t *)data;
     if (state != WL_KEYBOARD_KEY_STATE_PRESSED) return;
+
+    if (p->state.token_editing || p->state.connect_editing) {
+        bool token = p->state.token_editing;
+        char *buffer = token ? p->state.token_buf : p->state.connect_url;
+        size_t capacity = token ? sizeof(p->state.token_buf) : sizeof(p->state.connect_url);
+        size_t length = strlen(buffer);
+        if (key == TR_KEY_ESC) {
+            p->state.token_editing = false;
+            p->state.connect_editing = false;
+        } else if (key == TR_KEY_ENTER || key == TR_KEY_KPENTER) {
+            if (token) tr_panel_action_commit_token_edit(p);
+            else tr_panel_action_connect_url(p);
+        } else if (key == TR_KEY_BACKSPACE) {
+            if (length) buffer[length - 1] = '\0';
+        } else if (key == 30 && (p->kbd_mods & 0x04U)) { /* Ctrl+A clears the field. */
+            buffer[0] = '\0';
+        } else if (p->key_get_utf32 && p->keyboard_xkb.state) {
+            uint32_t character = p->key_get_utf32(p->keyboard_xkb.state, key + 8);
+            bool valid = character >= 0x21 && character < 0x7f;
+            if (token) valid = (character >= 'A' && character <= 'Z') || (character >= 'a' && character <= 'z') ||
+                              (character >= '0' && character <= '9') || character == '_' || character == '-';
+            if (valid && length + 1 < capacity) {
+                buffer[length] = (char)character;
+                buffer[length + 1] = '\0';
+            }
+        }
+        p->dirty = true;
+        return;
+    }
 
     if (p->state.port_editing) {
         if (key == TR_KEY_ESC) {

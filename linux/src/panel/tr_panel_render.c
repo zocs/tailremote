@@ -104,7 +104,7 @@ void tr_panel_render(const tr_gfx_t *g, cairo_t *cr, int scale,
                                               tr_panel_rgba_with_alpha(pal->fg, 0.05), tr_panel_rgba_make(0, 0, 0, 0), 0.0);
         }
 
-        const char *tlabel = is_ts ? "Tailscale" : "LAN / VPN";
+        const char *tlabel = is_ts ? "Network" : "Sharing";
         const tr_text_style_t *tf = selected ? &f_tab_sel : &f_tab;
         double ltw = 0.0, lth = 0.0;
         tr_panel_measure_text(g, cr, tlabel, tf, tr.w - 16.0, &ltw, &lth);
@@ -185,8 +185,8 @@ void tr_panel_render(const tr_gfx_t *g, cairo_t *cr, int scale,
 
         double text_x = badge_x + 52.0;
         double title_tw = 0.0, title_th = 0.0;
-        tr_panel_measure_text(g, cr, "Direct Network", &f_host, 180.0, &title_tw, &title_th);
-        tr_panel_draw_text_box(g, cr, "Direct Network", text_x, l->share_card.y + 15.0,
+        tr_panel_measure_text(g, cr, st->direct_enabled ? "Stop sharing" : "Start sharing", &f_host, 180.0, &title_tw, &title_th);
+        tr_panel_draw_text_box(g, cr, st->direct_enabled ? "Stop sharing" : "Start sharing", text_x, l->share_card.y + 15.0,
                                title_tw + 4.0, 22.0, &f_host, pal->fg);
 
         {
@@ -225,7 +225,7 @@ void tr_panel_render(const tr_gfx_t *g, cairo_t *cr, int scale,
         const char *dsub = st->direct_error[0] ? "Direct Network needs attention"
             : st->direct_enabled
             ? "Accessible on your local network or VPN"
-            : "Share over LAN or VPN without Tailscale";
+            : "Enable sharing, then send your URL";
         double sub_w = l->direct_toggle.x - text_x - 12.0;
         tr_panel_draw_text_box(g, cr, dsub, text_x, l->share_card.y + 37.0,
                                sub_w, 18.0, &f_hint, st->direct_error[0] ? pal->warning : pal->fg_secondary);
@@ -285,8 +285,22 @@ void tr_panel_render(const tr_gfx_t *g, cairo_t *cr, int scale,
         }
     }
 
+    tr_panel_draw_secondary_btn(g, cr, l->view_only,
+        st->view_only ? "View only: On" : "View only: Off", !st->host_running,
+        hovered.kind == TR_HIT_VIEW_ONLY, pressed.kind == TR_HIT_VIEW_ONLY, &f_hint, pal);
+    if (st->share_tab == TR_TAB_DIRECT) {
+        char token_text[96];
+        snprintf(token_text, sizeof(token_text), st->token_editing ? "Token: %s|" : "Token: %s (edit)",
+                 st->token_editing ? st->token_buf : st->direct_token);
+        tr_panel_fill_stroke_rounded_rect(g, cr, l->direct_token.x, l->direct_token.y,
+            l->direct_token.w, l->direct_token.h, 6.0, pal->surface_alt,
+            st->token_editing ? pal->accent : pal->border, 1.0);
+        tr_panel_draw_text_box(g, cr, token_text, l->direct_token.x + 8.0, l->direct_token.y,
+            l->direct_token.w - 16.0, l->direct_token.h, &f_hint, pal->fg);
+    }
+
     /* 5. My Devices section header */
-    tr_panel_draw_text_box(g, cr, "My Devices", (double)TR_OUTER_MARGIN + 2.0, l->peers_title_y,
+    tr_panel_draw_text_box(g, cr, st->share_tab == TR_TAB_DIRECT ? "Connect by URL" : "My Devices", (double)TR_OUTER_MARGIN + 2.0, l->peers_title_y,
                            180.0, 20.0, &f_section, pal->fg_secondary);
 
     /* 6. Peers Card */
@@ -298,7 +312,18 @@ void tr_panel_render(const tr_gfx_t *g, cairo_t *cr, int scale,
                                (double)TR_CARD_RADIUS - 3.0);
     g->clip(cr);
 
-    if (st->peer_count == 0) {
+    if (st->share_tab == TR_TAB_DIRECT) {
+        tr_panel_fill_stroke_rounded_rect(g, cr, l->connect_url.x, l->connect_url.y,
+            l->connect_url.w, l->connect_url.h, 6.0, pal->surface_alt,
+            st->connect_editing ? pal->accent : pal->border, 1.0);
+        char connect_text[320];
+        snprintf(connect_text, sizeof(connect_text), "%s%s", st->connect_url[0] ? st->connect_url : "Enter http:// or https:// URL",
+                 st->connect_editing ? "|" : "");
+        tr_panel_draw_text_box(g, cr, connect_text, l->connect_url.x + 8.0, l->connect_url.y,
+            l->connect_url.w - 16.0, l->connect_url.h, &f_hint, pal->fg);
+        tr_panel_draw_secondary_btn(g, cr, l->connect_btn, "Connect", !st->connect_url[0],
+            hovered.kind == TR_HIT_CONNECT, pressed.kind == TR_HIT_CONNECT, &f_btn, pal);
+    } else if (st->peer_count == 0) {
         tr_text_style_t f_empty = f_hint;
         f_empty.align = TR_PANGO_ALIGN_CENTER;
         tr_panel_draw_text_box(g, cr,

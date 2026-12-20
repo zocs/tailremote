@@ -1,6 +1,11 @@
 #include "tr_wayland_dnd_internal.h"
 #include "util/tr_hypr.h"
 static pthread_mutex_t g_dnd_mu = PTHREAD_MUTEX_INITIALIZER;
+static atomic_uint_fast64_t g_dnd_access_epoch;
+
+void tr_wayland_dnd_cancel_pending(void) {
+    atomic_fetch_add(&g_dnd_access_epoch, 1);
+}
 
 uint64_t tr_dnd_monotonic_ms(void) {
     struct timespec ts;
@@ -96,6 +101,7 @@ static struct wl_buffer *create_transparent_shm_buffer(struct wl_shm *shm, int w
 static bool dispatch_until(dnd_ctx_t *ctx, uint64_t deadline, bool *stop_flag) {
     int fd = wl_display_get_fd(ctx->display);
     for (;;) {
+        if (ctx->access_epoch != atomic_load(&g_dnd_access_epoch)) return false;
         if (wl_display_dispatch_pending(ctx->display) < 0) return false;
         if (ctx->done || (stop_flag && *stop_flag)) return true;
         if (wl_display_flush(ctx->display) < 0 && errno != EAGAIN) return false;
@@ -104,12 +110,13 @@ static bool dispatch_until(dnd_ctx_t *ctx, uint64_t deadline, bool *stop_flag) {
         if (now >= deadline) return true;
 
         struct pollfd pfd = { .fd = fd, .events = POLLIN, .revents = 0 };
-        int pr = poll(&pfd, 1, (int)(deadline - now));
+        int wait_ms = (deadline - now) > 50 ? 50 : (int)(deadline - now);
+        int pr = poll(&pfd, 1, wait_ms);
         if (pr < 0) {
             if (errno == EINTR) continue;
             return false;
         }
-        if (pr == 0) return true;
+        if (pr == 0) continue;
         if (pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) return false;
         if (pfd.revents & POLLIN) {
             if (wl_display_dispatch(ctx->display) < 0) return false;
@@ -194,6 +201,7 @@ tr_wl_dnd_result_t tr_wayland_dnd_drop(double norm_x, double norm_y,
     if (!ctx) {
         return TR_WL_DND_UNAVAILABLE;
     }
+    ctx->access_epoch = atomic_load(&g_dnd_access_epoch);
     ctx->uri_list = (char *)malloc(uri_len);
     if (!ctx->uri_list) {
         free(ctx);

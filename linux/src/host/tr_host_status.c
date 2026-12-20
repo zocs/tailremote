@@ -47,6 +47,7 @@ static char *build_status_json(tr_host_t *host, const tailhttp_req_t *req, bool 
     pthread_mutex_lock(&host->mu);
     tr_jb_kv_str(&jb, "name", host->hostname);
     tr_jb_kv_str(&jb, "platform", "linux");
+    tr_jb_kv_bool(&jb, "viewOnly", host->view_only);
     tr_jb_kv_str(&jb, "deviceType", host->device_type ? host->device_type : "desktop");
     tr_jb_kv_str(&jb, "language", "en");
     tr_jb_kv_str(&jb, "url", host->url);
@@ -89,7 +90,8 @@ static char *build_status_json(tr_host_t *host, const tailhttp_req_t *req, bool 
 
         tr_jb_obj_begin(&jb);
         tr_jb_kv_str(&jb, "id", s->id);
-        if (s->owner[0]) tr_jb_kv_str(&jb, "clientIp", s->owner);
+        if (s->peer_ip[0]) tr_jb_kv_str(&jb, "clientIp", s->peer_ip);
+        tr_jb_kv_bool(&jb, "viewOnly", atomic_load(&s->view_only));
         tr_jb_kv_bool(&jb, "direct", s->direct);
         tr_jb_kv_str(&jb, "connectionState", rstats.connected ? "connected" : "connecting");
         tr_jb_kv_str(&jb, "iceState", rstats.ice_connected ? "connected" : "checking");
@@ -348,8 +350,8 @@ void tr_host_handle_index_html(tr_host_t *host, tailhttp_conn_t *conn, const tai
 
 void tr_host_handle_device(tr_host_t *host, tailhttp_conn_t *conn,
                            const tailhttp_req_t *req, bool is_direct_req) {
-    char caller[64];
-    tr_host_get_caller_ip(host, req, is_direct_req, caller, sizeof(caller));
+    char caller[65];
+    tr_host_get_caller_owner(host, req, is_direct_req, caller, sizeof(caller));
     tr_host_reap_stale_sessions(host);
     bool viewing = false;
     char hostname[128] = {0};

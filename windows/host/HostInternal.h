@@ -26,12 +26,16 @@ struct AuthFailures {
 };
 struct HostState {
     bool test = false;
+    bool viewOnly = false;
+    bool tailscaleEnabled = false;
+    std::vector<std::string> directCookies;
     bool physicalModes = false;
     int port = 0;
     std::string localHost;
     std::string localKey;
     std::wstring web;
     std::mutex mutex;
+    std::mutex sensitiveMutex;
     Tailnet net;
     DirectConfig directCfg;
     std::string directError;
@@ -68,7 +72,9 @@ void writeUpdateStatus(MutJsonVal out, const updater::RemoteSnapshot& s);
 JsonDoc parseBody(const std::string& text);
 std::string peerIP(const Req& req);
 std::string directPeerIP(const Req& req);
-bool isDirectCookieValid(const Req& req, const std::string& token);
+std::string directCookieOwner(const Req& req);
+bool isDirectCookieValid(const Req& req, const HostState& state);
+bool enforceSessionAccess(const Req& req, Res& res, bool isDirect, HostState& state);
 void registerTailnetAuth(http::Server& server, HostState& state);
 void registerDirectAuth(http::Server& srv, HostState& state);
 void expireAuthFailures(HostState& state);

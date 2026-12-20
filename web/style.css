@@ -2042,3 +2042,18 @@ body.touch-mode #viewer:has(#mouseDock:not([hidden]):not(.dock-hidden)) #transfe
     transition-delay: 0s !important;
   }
 }
+/* Stream settings describe transmission; browser scaling stays independent. */
+.streamActual {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: rgba(128, 128, 128, 0.12);
+  font-variant-numeric: tabular-nums;
+}
+.viewOnlyChoice { display: flex; gap: 8px; align-items: center; justify-content: center; margin: 12px 0; }
+body.view-only #mouseDock,
+body.view-only #dockKeyboard,
+body.view-only #keyBar,
+body.view-only #softKeyboard,
+body.view-only #mouseButton,
+body.view-only #touchCursor { display: none !important; }
+#panelContent input[type=number] { width: 110px; }

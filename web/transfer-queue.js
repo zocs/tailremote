@@ -1,4 +1,4 @@
-import { api } from './api.js';
+import { api, getApiSession } from './api.js';
 import { localizeError, t } from './i18n.js';
 
 const $ = (id) => document.getElementById(id);
@@ -34,7 +34,7 @@ function makeTransferId() {
   return `tr-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
-function sendUploadXhr({ file, isDir = false, name = '', relPath, destination, destPath = '', transferId, onProgress, onRegister, signal, timeoutMs = 0, onActivity }) {
+function sendUploadXhr({ file, isDir = false, name = '', relPath, destination, destPath = '', transferId, onProgress, onRegister, signal, timeoutMs = 30000, onActivity, sessionId = getApiSession()?.id }) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
       reject(Object.assign(new Error(t('transfer.cancelled')), { aborted: true }));
@@ -63,6 +63,7 @@ function sendUploadXhr({ file, isDir = false, name = '', relPath, destination, d
     const onAbort = () => xhr.abort();
     if (signal) signal.addEventListener('abort', onAbort, { once: true });
     xhr.open('POST', '/api/files/upload');
+    if (sessionId) xhr.setRequestHeader('X-TailRemote-Session', sessionId);
     const leafName = isDir ? (name || 'folder') : (file?.name || name || 'file');
     xhr.setRequestHeader('X-Filename', encodeURIComponent(leafName));
     if (isDir) xhr.setRequestHeader('X-Entry-Type', 'directory');
@@ -148,7 +149,7 @@ export async function uploadPastedFiles(files, { signal, timeoutMs = 10000, keep
   }
 }
 
-export function createTransferQueue(showTransferToast, commitDroppedFiles) {
+export function createTransferQueue(showTransferToast, commitDroppedFiles, getCurrent = getApiSession) {
   const jobs = [];
   const rowNodes = new Map();
   let nextJobId = 0;
@@ -489,6 +490,7 @@ export function createTransferQueue(showTransferToast, commitDroppedFiles) {
 
       let xhrRef = null;
       sendUploadXhr({
+        sessionId: job.sessionId,
         file: item.file,
         isDir: Boolean(item.isDir),
         name: item.name,
@@ -545,6 +547,7 @@ export function createTransferQueue(showTransferToast, commitDroppedFiles) {
     const isLargeOrMany = totalBytes >= TINY_JOB_MAX_BYTES || items.length >= TINY_JOB_MAX_FILES;
 
     const job = {
+      sessionId: getCurrent()?.id,
       id: ++nextJobId,
       transferId: makeTransferId(),
       destination,
@@ -586,5 +589,8 @@ export function createTransferQueue(showTransferToast, commitDroppedFiles) {
     pumpScheduler();
   }
 
+  enqueueDropJob.cancelAll = () => {
+    for (const job of jobs) cancelJob(job);
+  };
   return enqueueDropJob;
 }

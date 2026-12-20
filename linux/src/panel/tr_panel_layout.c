@@ -217,8 +217,8 @@ void tr_panel_compute_layout(int w, int h, const tr_panel_state_t *st, tr_layout
     double seg_x = floor(((double)w - seg_w) * 0.5);
     double seg_y = 10.0;
     l->seg_track = (tr_rect_t){ seg_x, seg_y, seg_w, seg_h };
-    l->tab_tailscale = (tr_rect_t){ seg_x + 2.0, seg_y + 2.0, 89.0, seg_h - 4.0 };
-    l->tab_direct = (tr_rect_t){ seg_x + 93.0, seg_y + 2.0, 89.0, seg_h - 4.0 };
+    l->tab_tailscale = (tr_rect_t){ seg_x + 93.0, seg_y + 2.0, 89.0, seg_h - 4.0 };
+    l->tab_direct = (tr_rect_t){ seg_x + 2.0, seg_y + 2.0, 89.0, seg_h - 4.0 };
 
     l->close_btn = (tr_rect_t){ (double)w - m - 26.0, 10.0, 26.0, 26.0 };
 
@@ -232,7 +232,11 @@ void tr_panel_compute_layout(int w, int h, const tr_panel_state_t *st, tr_layout
         /* Divider at y + 66.5 (bottom 67.0); QR zone below has exact 16px top/bottom/right around 88px QR */
         share_h = st->direct_enabled ? (67.0 + pad + qr_sz + pad) : 72.0;
     }
+    double controls_y = share_y + share_h;
+    share_h += 36.0;
     l->share_card = (tr_rect_t){ m, share_y, cw, share_h };
+    l->direct_token = (tr_rect_t){ m + pad, controls_y, cw - 2.0 * pad - 136.0, 26.0 };
+    l->view_only = (tr_rect_t){ m + cw - pad - 128.0, controls_y, 128.0, 26.0 };
 
     /* Tailscale Share Card controls */
     l->qr_badge = (tr_rect_t){
@@ -293,6 +297,8 @@ void tr_panel_compute_layout(int w, int h, const tr_panel_state_t *st, tr_layout
     double peers_h = l->footer.y - 14.0 - peers_y;
     if (peers_h < 72.0) peers_h = 72.0;
     l->peers_card = (tr_rect_t){ m, peers_y, cw, peers_h };
+    l->connect_url = (tr_rect_t){ m + pad, peers_y + 16.0, cw - 2.0 * pad, 30.0 };
+    l->connect_btn = (tr_rect_t){ m + pad, peers_y + 56.0, 110.0, 30.0 };
 
     /* 5. Footer controls: Left version or update pill | Right Launch at Login checkbox */
     bool has_update = (st && st->update_available && st->update_latest[0]);
@@ -371,6 +377,13 @@ tr_hit_t tr_panel_hit_test(const tr_layout_t *l, const tr_panel_state_t *st,
         return h;
     }
 
+    if (rect_contains(l->view_only, x, y)) { h.kind = TR_HIT_VIEW_ONLY; return h; }
+    if (st->share_tab == TR_TAB_DIRECT) {
+        if (rect_contains(l->direct_token, x, y)) { h.kind = TR_HIT_DIRECT_TOKEN; return h; }
+        if (rect_contains(l->connect_url, x, y)) { h.kind = TR_HIT_CONNECT_URL; return h; }
+        if (rect_contains(l->connect_btn, x, y)) { h.kind = TR_HIT_CONNECT; return h; }
+        if (rect_contains(l->peers_card, x, y)) return h;
+    }
     if (st->share_tab == TR_TAB_TAILSCALE) {
         bool ts_ready = (st->url[0] != '\0' && st->network_error[0] == '\0');
         if (rect_contains(l->copy_btn, x, y)) {

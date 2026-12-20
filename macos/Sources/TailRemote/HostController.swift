@@ -16,6 +16,8 @@ final class HostController {
     let transfer = PlatformTransfer()
     let dropProbe = DropTargetProbe()
     var nativeFileDrag = NativeFileDrag()
+    private var clipboardCancellations: [UUID: () -> Void] = [:]
+    private var inputAccessGeneration: UInt64 = 0
 
     init(displays: PlatformDisplays? = nil) {
         self.displays = displays ?? PlatformDisplays()
@@ -28,6 +30,7 @@ final class HostController {
     var access: TSAccess?
     var networkError: String?
     var displayError: String?
+    private(set) var viewOnly = JSONObject.bool(SettingsStore.readDictionary(), "viewOnly") ?? false
     var directConfig: DirectNetworkConfig = SettingsStore.loadDirectNetwork()
     private var directListening = false
     var directError: String?
@@ -39,6 +42,12 @@ final class HostController {
     var displayRestoreDelay: Duration = .seconds(3)
     lazy var media: MediaEngine = {
         let engine = MediaEngine()
+        engine.setHostViewOnly(viewOnly)
+        engine.onAccessDowngrade = { [weak self] in
+            self?.inputAccessGeneration &+= 1
+            self?.clipboardCancellations.values.forEach { $0() }
+            self?.clipboardCancellations.removeAll()
+        }
         engine.onAllSessionsClosed = { [weak self] in
             self?.scheduleDisplayRestore()
         }
@@ -47,7 +56,7 @@ final class HostController {
             self?.transfer.setWatching(count > 0)
         }
         transfer.onClipboardEvent = { [weak engine] json in
-            engine?.broadcast(json)
+            engine?.broadcastClipboard(json)
         }
         AppUpdater.shared.onStateChanged = { [weak engine] update in
             if let data = try? JSONSerialization.data(withJSONObject: ["type": "host-update-state", "update": update]),
@@ -57,6 +66,12 @@ final class HostController {
         }
         return engine
     }()
+
+    func updateSharing(viewOnly: Bool) throws {
+        try SettingsStore.update { $0["viewOnly"] = viewOnly }
+        self.viewOnly = viewOnly
+        media.setHostViewOnly(viewOnly)
+    }
 
     private func cancelDisplayRestore() {
         restoreTask?.cancel()
@@ -87,7 +102,7 @@ final class HostController {
     }
 
     @inline(never)
-    private func buildNextDirectConfig(enabled: Bool?, port: UInt16?, rotateToken: Bool) throws -> DirectNetworkConfig {
+    private func buildNextDirectConfig(enabled: Bool?, port: UInt16?, rotateToken: Bool, token: String?) throws -> DirectNetworkConfig {
         var next = directConfig
         if let enabled { next.enabled = enabled }
         if let port {
@@ -95,6 +110,12 @@ final class HostController {
                 throw PlatformError("Direct port must be between 1024 and 65535 (excluding 7443 and 17581).", status: 400)
             }
             next.port = port
+        }
+        if let token {
+            guard DirectNetworkConfig.isCustomToken(token), !rotateToken else {
+                throw PlatformError("Token must be 8-64 ASCII letters, digits, underscores or hyphens; choose token or rotateToken.", status: 400)
+            }
+            next.token = token
         }
         if rotateToken || (next.enabled && next.token.isEmpty) {
             next.token = DirectNetworkConfig.generateToken()
@@ -106,6 +127,7 @@ final class HostController {
         enabled: Bool? = nil,
         port: UInt16? = nil,
         rotateToken: Bool = false,
+        token: String? = nil,
         completion: @escaping @MainActor (Result<DirectNetworkConfig, Error>) -> Void
     ) {
         if directUpdating {
@@ -114,12 +136,12 @@ final class HostController {
                     completion(.failure(PlatformError("Host unavailable.", status: 500)))
                     return
                 }
-                self.runUpdateDirect(enabled: enabled, port: port, rotateToken: rotateToken, completion: completion)
+                self.runUpdateDirect(enabled: enabled, port: port, rotateToken: rotateToken, token: token, completion: completion)
             }
             return
         }
         directUpdating = true
-        runUpdateDirect(enabled: enabled, port: port, rotateToken: rotateToken, completion: completion)
+        runUpdateDirect(enabled: enabled, port: port, rotateToken: rotateToken, token: token, completion: completion)
     }
 
     private func finishDirectUpdate() {
@@ -135,11 +157,12 @@ final class HostController {
         enabled: Bool?,
         port: UInt16?,
         rotateToken: Bool,
+        token: String?,
         completion: @escaping @MainActor (Result<DirectNetworkConfig, Error>) -> Void
     ) {
         let next: DirectNetworkConfig
         do {
-            next = try buildNextDirectConfig(enabled: enabled, port: port, rotateToken: rotateToken)
+            next = try buildNextDirectConfig(enabled: enabled, port: port, rotateToken: rotateToken, token: token)
         } catch {
             directError = error.localizedDescription
             finishDirectUpdate()
@@ -246,8 +269,22 @@ final class HostController {
     private func authorizeSessionAccess(_ req: HostRequest, sessionID: String) throws {
         if req.local { return }
         let callerIP = Self.normalizeClientIP(req.clientIP)
-        if media.sessionAccess(sessionID: sessionID, callerIP: callerIP, direct: req.direct) == .forbidden {
+        if media.sessionAccess(sessionID: sessionID, callerIP: callerIP, direct: req.direct, authSession: req.authSession) == .forbidden {
             throw PlatformError("Session access denied.", status: 403)
+        }
+    }
+
+    private func authorizeSensitiveRequest(_ req: HostRequest) throws {
+        guard !req.local else { return }
+        let sensitive = req.path == "/api/clipboard" || req.path == "/api/drop-target" || req.path.hasPrefix("/api/files/") || req.path == "/api/wake" || req.path == "/api/update/install" || req.path == "/api/displays" || req.path.hasPrefix("/api/displays/")
+        guard sensitive else { return }
+        if let id = req.sessionID {
+            guard media.sessionAccess(sessionID: id, callerIP: Self.normalizeClientIP(req.clientIP), direct: req.direct, authSession: req.authSession) == .allowed else {
+                throw PlatformError("Session access denied.", status: 403)
+            }
+            if media.effectiveViewOnly(sessionID: id) == true { throw ViewOnlyDenied() }
+        } else if viewOnly || media.hasRestrictedSession(callerIP: Self.normalizeClientIP(req.clientIP), direct: req.direct, authSession: req.authSession) {
+            throw ViewOnlyDenied()
         }
     }
 
@@ -280,6 +317,8 @@ final class HostController {
             try authorizeSessionAccess(req, sessionID: sessionID)
             media.close(sessionID: sessionID)
             return [:] as [String: String]
+        case (_, let path) where path.hasPrefix("/api/files/"):
+            return [:] as [String: String]
         case ("GET", "/api/clipboard"):
             return ["text": transfer.clipboardText()]
         default:
@@ -293,6 +332,7 @@ final class HostController {
         let localLANs = WakeOnLAN.activeLANInterfaces()
         var status: [String: Any] = [
             "name": deviceName,
+            "viewOnly": viewOnly,
             "platform": "macos",
             "url": access?.url.absoluteString as Any,
             "sameDevice": isSameDeviceRequest(req),
@@ -355,7 +395,7 @@ final class HostController {
     }
 
     @inline(never)
-    private func parseDirectPost(_ req: HostRequest) throws -> (enabled: Bool?, port: UInt16?, rotateToken: Bool) {
+    private func parseDirectPost(_ req: HostRequest) throws -> (enabled: Bool?, port: UInt16?, rotateToken: Bool, token: String?) {
         guard req.local else { throw PlatformError("Local access required.", status: 403) }
         let body = try JSONObject.decode(req.body)
         let enabled = try JSONObject.optBool(body, "enabled")
@@ -367,7 +407,7 @@ final class HostController {
             }
             portValue = UInt16(p)
         }
-        return (enabled, portValue, rotateToken)
+        return (enabled, portValue, rotateToken, try JSONObject.optString(body, "token"))
     }
 
     private struct ParsedOffer {
@@ -384,11 +424,11 @@ final class HostController {
         let trace: Bool
         let switchDirection: Bool
         let clientID: String?
+        let viewOnly: Bool
     }
 
     @inline(never)
     private func parseOffer(_ req: HostRequest) throws -> ParsedOffer {
-        PlatformPower.wakeDisplay()
         let o = try JSONObject.decode(req.body)
         guard let sdp = o["sdp"] as? String,
               let displayID = o["displayID"] as? String,
@@ -408,14 +448,7 @@ final class HostController {
         let preferredCodec = try JSONObject.optString(o, "preferredCodec")
         let hevcLevel = try JSONObject.optInt(o, "hevcLevel")
             .flatMap { CaptureLimits.hevcLevels.keys.contains($0) ? $0 : nil }
-        let rawMaxWidth = try JSONObject.optInt(o, "maxWidth")
-        let rawMaxHeight = try JSONObject.optInt(o, "maxHeight")
-        let maxCaptureSize: (width: Int, height: Int)? =
-            if let mw = rawMaxWidth, let mh = rawMaxHeight, mw > 0, mh > 0 {
-                (width: max(320, mw), height: max(320, mh))
-            } else {
-                nil
-            }
+        let maxCaptureSize = try CaptureSizeUpdate.parse(o).size
         let trace = try JSONObject.optBool(o, "trace") == true
         let switchDirection = (try JSONObject.optBool(o, "switchDirection") == true) && !req.direct
         let rawClientID = try JSONObject.optString(o, "clientId")?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -425,7 +458,7 @@ final class HostController {
             maxBitrateMbps: maxBitrateMbps, showCursor: showCursor,
             codec: codec, preferredCodec: preferredCodec, hevcLevel: hevcLevel,
             maxCaptureSize: maxCaptureSize, trace: trace, switchDirection: switchDirection,
-            clientID: clientID
+            clientID: clientID, viewOnly: try JSONObject.optBool(o, "viewOnly") == true
         )
     }
 
@@ -441,6 +474,7 @@ final class HostController {
         }
         do {
             let parsed = try parseOffer(req)
+            if !viewOnly && !parsed.viewOnly { PlatformPower.wakeDisplay() }
             let hostIPs: [String]
             let viewer: TSAccess.Node?
             if req.direct {
@@ -468,9 +502,10 @@ final class HostController {
                 maxCaptureSize: parsed.maxCaptureSize, audio: parsed.audio,
                 hostIPs: hostIPs, viewer: viewer, direct: req.direct,
                 ownerClientIP: Self.normalizeClientIP(req.clientIP),
-                switchDirection: parsed.switchDirection, clientID: parsed.clientID, trace: parsed.trace
+                requestedViewOnly: parsed.viewOnly, ownerAuthSession: req.authSession,
+                switchDirection: parsed.switchDirection && !viewOnly && !parsed.viewOnly, clientID: parsed.clientID, trace: parsed.trace
             )
-            return ["sessionID": result.sessionID, "sdp": result.sdp]
+            return ["sessionID": result.sessionID, "sdp": result.sdp, "viewOnly": media.effectiveViewOnly(sessionID: result.sessionID) ?? true]
         } catch {
             media.lastSessionError = error.localizedDescription
             throw error
@@ -483,11 +518,16 @@ final class HostController {
         guard parts.count == 4 else { throw PlatformError("Unknown endpoint.", status: 404) }
         let sessionID = String(parts[2])
         let action = parts[3]
-        guard action == "audio" || action == "stream" || action == "display" else {
+        guard action == "access" || action == "audio" || action == "stream" || action == "display" else {
             throw PlatformError("Unknown endpoint.", status: 404)
         }
         try authorizeSessionAccess(req, sessionID: sessionID)
         let body = try JSONObject.decode(req.body)
+        if action == "access" {
+            guard let requested = JSONObject.bool(body, "viewOnly") else { throw PlatformError("Supply viewOnly.", status: 400) }
+            guard let effective = media.setRequestedViewOnly(sessionID: sessionID, viewOnly: requested) else { throw PlatformError("Session closed.", status: 404) }
+            return ["viewOnly": effective]
+        }
         if action == "audio" {
             guard let sdp = body["sdp"] as? String else {
                 throw PlatformError("Invalid audio offer.", status: 400)
@@ -507,6 +547,7 @@ final class HostController {
             } else {
                 targetDisplay = nil
             }
+            let captureSize = try CaptureSizeUpdate.parse(body)
             let maxBitrateMbps = try JSONObject.optInt(body, "maxBitrateMbps")
             let updateBitrate = try JSONObject.optBool(body, "updateBitrate") == true
             let fps = try JSONObject.optInt(body, "fps")
@@ -519,12 +560,12 @@ final class HostController {
                 ok = try await media.switchDisplay(
                     sessionID: sessionID, displayID: targetDisplay,
                     maxBitrateMbps: maxBitrateMbps, updateBitrate: updateBitrate,
-                    fps: fps, showCursor: showCursor
+                    fps: fps, showCursor: showCursor, captureSize: captureSize
                 )
             } else {
                 ok = try await media.updateStream(
                     sessionID: sessionID, maxBitrateMbps: maxBitrateMbps,
-                    updateBitrate: updateBitrate, fps: fps, showCursor: showCursor
+                    updateBitrate: updateBitrate, fps: fps, showCursor: showCursor, captureSize: captureSize
                 )
             }
             guard ok else { throw PlatformError("Session closed.", status: 404) }
@@ -551,6 +592,7 @@ final class HostController {
         }
         let displayID = displayParam.flatMap { displays.resolve($0) } ?? CGMainDisplayID()
         let probed = await dropProbe.probe(normX: normX, normY: normY, displayID: displayID)
+        try authorizeSensitiveRequest(req)
         if probed.kind == "folder", let folderPath = probed.path {
             transfer.registerProbedFolder(folderPath)
         }
@@ -575,16 +617,23 @@ final class HostController {
            normX.isFinite, normY.isFinite {
             let resolved = try transfer.resolveClipboardFiles(files)
             let displayID = (payload["display"] as? String).flatMap { displays.resolve($0) } ?? CGMainDisplayID()
-            let result = await nativeFileDrag.performDropWithFallback(
-                urls: resolved.map(\.url),
-                at: normX,
-                normY: normY,
-                displayID: displayID
-            ) { [weak self] in
-                guard let self else { return false }
-                self.transfer.writeClipboardFiles(resolved)
-                return await self.pasteAtAction(normX, normY, displayID)
+            let generation = inputAccessGeneration
+            let operation = Task { @MainActor [self] in
+                await nativeFileDrag.performDropWithFallback(
+                    urls: resolved.map(\.url),
+                    at: normX, normY: normY, displayID: displayID
+                ) { [weak self] in
+                    guard let self, self.inputAccessGeneration == generation, !Task.isCancelled,
+                          (try? self.authorizeSensitiveRequest(req)) != nil else { return false }
+                    self.transfer.writeClipboardFiles(resolved)
+                    return await self.pasteAtAction(normX, normY, displayID)
+                }
             }
+            let operationID = UUID()
+            clipboardCancellations[operationID] = { operation.cancel() }
+            defer { clipboardCancellations.removeValue(forKey: operationID) }
+            let result = await operation.value
+            try authorizeSensitiveRequest(req)
             if result.pending {
                 return ["pasted": false, "dropped": false, "pending": true]
             }
@@ -615,6 +664,7 @@ final class HostController {
         }
         _ = try PlatformDisplays.validatedVirtualLogicalSize(width: width, height: height, hiDPI: hiDPI)
         try await runDisplayMutation {
+            try authorizeSensitiveRequest(req)
             try await displays.setVirtual(width: width, height: height, hiDPI: hiDPI)
         }
         displayError = nil
@@ -631,6 +681,7 @@ final class HostController {
             throw PlatformError("Virtual display not found.", status: 404)
         }
         try await runDisplayMutation {
+            try authorizeSensitiveRequest(req)
             try displays.removeVirtual()
         }
         return [:] as [String: String]
@@ -661,6 +712,7 @@ final class HostController {
             throw PlatformError("Supply width, height and hiDPI, or request restore.", status: 400)
         }
         try await runDisplayMutation {
+            try authorizeSensitiveRequest(req)
             if let target {
                 try await displays.match(id, width: target.width, height: target.height, hiDPI: target.hiDPI)
             } else {
@@ -674,6 +726,7 @@ final class HostController {
 
     func handle(_ req: HostRequest) async -> HostResponse {
         do {
+            try authorizeSensitiveRequest(req)
             if let syncPayload = try handleSyncRoute(req) {
                 return try .json(syncPayload)
             }
@@ -692,10 +745,15 @@ final class HostController {
                 var payload: [String: Any] = ["ok": checkError == nil, "update": AppUpdater.shared.remoteStatusPayload()]
                 if let checkError { payload["error"] = checkError }
                 response = payload
+            case ("POST", "/api/sharing"):
+                guard req.local else { throw PlatformError("Local access required.", status: 403) }
+                guard let value = JSONObject.bool(try JSONObject.decode(req.body), "viewOnly") else { throw PlatformError("Supply viewOnly.", status: 400) }
+                try updateSharing(viewOnly: value)
+                response = ["viewOnly": viewOnly]
             case ("POST", "/api/direct"):
                 let parsed = try parseDirectPost(req)
                 _ = try await withCheckedThrowingContinuation { (cont: CheckedContinuation<DirectNetworkConfig, Error>) in
-                    updateDirect(enabled: parsed.enabled, port: parsed.port, rotateToken: parsed.rotateToken) { cont.resume(with: $0) }
+                    updateDirect(enabled: parsed.enabled, port: parsed.port, rotateToken: parsed.rotateToken, token: parsed.token) { cont.resume(with: $0) }
                 }
                 response = directStatusPayload(includeToken: true)
             case ("POST", "/api/offer"):
@@ -727,6 +785,8 @@ final class HostController {
                 throw PlatformError("Unknown endpoint.", status: 404)
             }
             return try .json(response)
+        } catch is ViewOnlyDenied {
+            return .error("This session is view-only.", status: 403, code: "view-only")
         } catch is ReverseControlActive {
             return .error("Another device is already controlling this host.", status: 409, code: "reverse-control")
         } catch let error as PlatformError {
@@ -768,3 +828,5 @@ final class HostController {
             }
     }
 }
+
+private struct ViewOnlyDenied: Error {}

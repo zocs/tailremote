@@ -18,6 +18,18 @@ const DEFAULT_FETCH_TIMEOUT_MS = 4000;
 const STORAGE_PREFIX = 'tailremote.i18n.';
 
 const EN_DICT = {
+  "access.viewOnly": "View only",
+  "access.toggle": "Toggle view-only mode",
+  "access.hostOnly": "The host allows viewing only",
+  "access.denied": "This connection is view-only.",
+  "stream.resolution": "Stream resolution",
+  "stream.native": "Original resolution",
+  "stream.fps": "Frame rate limit",
+  "stream.bandwidth": "Bandwidth limit (Mbps)",
+  "stream.badBandwidth": "Enter a bandwidth limit from 1 to 50 Mbps, or leave it blank for automatic.",
+  "stream.limits": "Settings are limits. Actual resolution and frame rate depend on the host, decoder and network. Scaling only changes how the picture is displayed.",
+  "stream.waiting": "Waiting for stream measurements…",
+  "stream.actual": "Actual stream",
   "stage.aria": "Remote desktop",
   "hud.connecting": "Connecting…",
   "hud.waiting": "Waiting…",
@@ -315,9 +327,28 @@ if (currentLang !== 'en') {
   if (cached) packs[currentLang] = cached;
 }
 
+const FEATURE_TEXT = {
+  'zh-Hans': {
+    'access.viewOnly': '仅查看', 'access.toggle': '切换仅查看模式', 'access.hostOnly': '服务端仅允许查看',
+    'access.denied': '此连接仅允许查看。', 'stream.resolution': '传输分辨率', 'stream.native': '原始分辨率',
+    'stream.fps': '帧率上限', 'stream.bandwidth': '带宽上限（Mbps）',
+    'stream.badBandwidth': '请输入 1–50 Mbps，留空表示自动。',
+    'stream.limits': '设置值是上限，实际分辨率和帧率取决于服务端、解码器和网络。显示缩放只改变画面的显示方式。',
+    'stream.waiting': '正在获取实际画质数据…', 'stream.actual': '实际传输',
+  },
+  'zh-Hant': {
+    'access.viewOnly': '僅檢視', 'access.toggle': '切換僅檢視模式', 'access.hostOnly': '伺服器僅允許檢視',
+    'access.denied': '此連線僅允許檢視。', 'stream.resolution': '傳輸解析度', 'stream.native': '原始解析度',
+    'stream.fps': '影格率上限', 'stream.bandwidth': '頻寬上限（Mbps）',
+    'stream.badBandwidth': '請輸入 1–50 Mbps，留空表示自動。',
+    'stream.limits': '設定值是上限，實際解析度和影格率取決於伺服器、解碼器和網路。顯示縮放只改變畫面的顯示方式。',
+    'stream.waiting': '正在取得實際畫質資料…', 'stream.actual': '實際傳輸',
+  },
+};
+
 export function t(key, vars) {
   const table = packs[currentLang];
-  let text = (table && table[key]) ?? (Object.prototype.hasOwnProperty.call(EN_DICT, key) ? EN_DICT[key] : key);
+  let text = FEATURE_TEXT[currentLang]?.[key] ?? (table && table[key]) ?? (Object.prototype.hasOwnProperty.call(EN_DICT, key) ? EN_DICT[key] : key);
   if (vars) {
     for (const [k, v] of Object.entries(vars)) {
       text = text.replaceAll('{' + k + '}', String(v));
@@ -433,6 +464,7 @@ export function initLanguage() {
 }
 
 export function localizeError(raw, code, status) {
+  if (code === 'view-only') return t('access.denied');
   if (code === 'vdd-not-installed') {
     return "Virtual display isn't installed yet. Add it in TailRemote on Windows.";
   }

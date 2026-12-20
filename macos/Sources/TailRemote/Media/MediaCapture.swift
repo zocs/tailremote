@@ -459,6 +459,7 @@ final class MediaCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         let gamutChanged = wideGamut != prevWideGamut
         self.displayID = newDisplayID
         self.nativePixelSize = (pixelWidth, pixelHeight)
+        if captureSize.changed { self.maxSize = captureSize.size }
         if let fps {
             self.fps = fps
             config.minimumFrameInterval = Self.minimumFrameInterval(for: fps)
@@ -526,7 +527,8 @@ final class MediaCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 
     @MainActor
-    func update(fps: Int? = nil, showCursor: Bool? = nil) async throws {
+    func update(fps: Int? = nil, showCursor: Bool? = nil, captureSize: CaptureSizeUpdate = .unchanged) async throws {
+        if captureSize.changed { self.maxSize = captureSize.size }
         if let fps {
             self.fps = fps
             queue.sync {
@@ -538,8 +540,8 @@ final class MediaCapture: NSObject, SCStreamOutput, SCStreamDelegate {
             self.showCursor = showCursor
         }
         guard let stream, let config else { return }
+        if fps != nil || captureSize.changed { applyFittedSize(to: config) }
         if let fps {
-            applyFittedSize(to: config)
             config.minimumFrameInterval = Self.minimumFrameInterval(for: fps)
         }
         if let showCursor {

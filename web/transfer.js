@@ -1,6 +1,7 @@
 import { t } from './i18n.js';
 import { installClipboard } from './transfer-clipboard.js';
 import { createTransferQueue } from './transfer-queue.js';
+import { sessionHeaders } from './api.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -98,7 +99,11 @@ async function collectDroppedItems(entries, fallbackFiles) {
   return { items, topLevelNames };
 }
 
-export function installTransfer({ stage, zoom, getCurrent, getDisplay, getHostName, restoreStageFocus }) {
+export function installTransfer({ stage, zoom, getCurrent: getSession, getDisplay, getHostName, restoreStageFocus }) {
+  const getCurrent = () => {
+    const session = getSession();
+    return session?.viewOnly ? null : session;
+  };
   let toastTimer = null;
   let toastHideTimer = null;
   let stageInteractionSeq = 0;
@@ -270,7 +275,7 @@ export function installTransfer({ stage, zoom, getCurrent, getDisplay, getHostNa
     restoreStageFocus: restoreToastFocus,
   });
   const enqueueDropJob = createTransferQueue(showTransferToast, (files, autoPaste) =>
-    clipboard.commitDroppedFiles(files, autoPaste, stageInteractionSeq));
+    clipboard.commitDroppedFiles(files, autoPaste, stageInteractionSeq), getCurrent);
 
   // Non-blocking compact bottom drop dock + dynamic cursor-following target badge
   const dropDock = $('dropDock');
@@ -382,6 +387,7 @@ export function installTransfer({ stage, zoom, getCurrent, getDisplay, getHostNa
     try {
       const res = await fetch('/api/drop-target?' + params.toString(), {
         cache: 'no-store',
+        headers: sessionHeaders(getCurrent()?.id),
         signal: controller.signal,
       });
       if (!res.ok) return;
@@ -526,6 +532,7 @@ export function installTransfer({ stage, zoom, getCurrent, getDisplay, getHostNa
     try {
       const res = await fetch('/api/drop-target?' + params.toString(), {
         cache: 'no-store',
+        headers: sessionHeaders(getCurrent()?.id),
         signal: controller.signal,
       });
       if (!res.ok) return null;
@@ -594,6 +601,7 @@ export function installTransfer({ stage, zoom, getCurrent, getDisplay, getHostNa
         : Promise.resolve(null),
     ]);
 
+    if (!getCurrent()) return;
     if (items.length === 0) {
       if (topLevelNames.length > 0) {
         showTransferToast(t('transfer.emptyFolder'), { autoHideMs: 3000 });
@@ -652,7 +660,11 @@ export function installTransfer({ stage, zoom, getCurrent, getDisplay, getHostNa
     showToast: (text, opts) =>
       showTransferToast(text, typeof opts === 'number' ? { autoHideMs: opts } : (opts || {})),
     hideToast: hideTransferToast,
-    resetSession: clipboard.resetSession,
+    resetSession: () => {
+      clearDragVisuals();
+      enqueueDropJob.cancelAll?.();
+      clipboard.resetSession();
+    },
     hasActionToast: () => !$('transferToast').hidden && (!$('transferToastAction').hidden || surfaceOpen),
     syncClipboardBeforePaste: clipboard.syncClipboardBeforePaste,
     noteRemoteClipboardAction: clipboard.noteRemoteClipboardAction,

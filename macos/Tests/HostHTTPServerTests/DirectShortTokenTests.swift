@@ -116,6 +116,25 @@ final class DirectShortTokenTests: XCTestCase {
         )
     }
 
+    func testCustomTokenCreatesIndependentCookiesAndRotationRevokesThem() async throws {
+        let port = try unusedPort()
+        let token = "Ab_1-cD9"
+        try await server.configureDirect(DirectNetworkConfig(enabled: true, port: port, token: token))
+        let first = try request("/?token=\(token)", on: port)
+        let second = try request("/?token=\(token)", on: port)
+        let firstCookie = String(try XCTUnwrap(first.headers["set-cookie"]).split(separator: ";")[0])
+        let secondCookie = String(try XCTUnwrap(second.headers["set-cookie"]).split(separator: ";")[0])
+        XCTAssertNotEqual(firstCookie, secondCookie)
+        XCTAssertFalse(firstCookie.contains(token))
+        XCTAssertEqual(try request("/api/state", headers: ["Cookie": firstCookie], on: port).status, 200)
+        XCTAssertEqual(try request("/api/state", headers: ["Cookie": "tr_direct=\(token)"], on: port).status, 401)
+        let wrongCase = try request("/api/auth", method: "POST", headers: ["Origin": "http://127.0.0.1:\(port)"], body: Data("{\"token\":\"ab_1-cd9\"}".utf8), on: port)
+        XCTAssertEqual(wrongCase.status, 401)
+        try await server.configureDirect(DirectNetworkConfig(enabled: true, port: port, token: "Replacement_9"))
+        XCTAssertEqual(try request("/api/state", headers: ["Cookie": firstCookie], on: port).status, 401)
+        XCTAssertEqual(try request("/api/state", headers: ["Cookie": secondCookie], on: port).status, 401)
+    }
+
     func testCoreImageQRProducesVersion2ForShortLANURL() {
         let qrURL = DirectNetwork.qrURL(ip: "192.168.100.100", port: 7444, token: "A3K9M7")
         let filter = CIFilter.qrCodeGenerator()
@@ -141,14 +160,14 @@ final class DirectShortTokenTests: XCTestCase {
         XCTAssertEqual(upper.headers["location"], "/")
         XCTAssertEqual(upper.headers["referrer-policy"], "no-referrer")
         let upperCookie = upper.headers["set-cookie"] ?? ""
-        XCTAssertTrue(upperCookie.contains("tr_direct=\(token)"))
+        XCTAssertTrue(upperCookie.contains("tr_direct="))
         XCTAssertTrue(upperCookie.contains("HttpOnly"))
 
         // GET /t/<normalized> (lowercase + hyphen + o->0, l->1) sets canonical cookie and 302 redirects to /
         let lower = try request("/t/ao-klm7", on: directPort)
         XCTAssertEqual(lower.status, 302)
         XCTAssertEqual(lower.headers["location"], "/")
-        XCTAssertTrue((lower.headers["set-cookie"] ?? "").contains("tr_direct=\(token)"))
+        XCTAssertTrue((lower.headers["set-cookie"] ?? "").contains("tr_direct="))
 
         // POST /api/auth accepts normalized Crockford input (spaces, hyphen, o->0, i/l->1)
         for variant in ["a0k-1m7", " aok im7 ", "AOKLM7", "a0k1m7"] {
@@ -160,11 +179,11 @@ final class DirectShortTokenTests: XCTestCase {
                 on: directPort
             )
             XCTAssertEqual(auth.status, 200, "variant \(variant) should authenticate")
-            XCTAssertTrue((auth.headers["set-cookie"] ?? "").contains("tr_direct=\(token)"))
+            XCTAssertTrue((auth.headers["set-cookie"] ?? "").contains("tr_direct="))
         }
 
         // Resulting cookie authenticates /api/state
-        let state = try request("/api/state", headers: ["Cookie": "tr_direct=\(token)"], on: directPort)
+        let state = try request("/api/state", headers: ["Cookie": String(upperCookie.split(separator: ";")[0])], on: directPort)
         XCTAssertEqual(state.status, 200)
         XCTAssertEqual(state.json["direct"] as? Bool, true)
     }
@@ -177,7 +196,7 @@ final class DirectShortTokenTests: XCTestCase {
 
         let bootstrap = try request("/?token=\(legacy)", on: directPort)
         XCTAssertEqual(bootstrap.status, 200)
-        XCTAssertTrue((bootstrap.headers["set-cookie"] ?? "").contains("tr_direct=\(legacy)"))
+        XCTAssertTrue((bootstrap.headers["set-cookie"] ?? "").contains("tr_direct="))
 
         // Legacy tokens must NOT be Crockford-normalized (uppercase/hyphenated should fail).
         let wrong = try request(
@@ -254,7 +273,7 @@ final class DirectShortTokenTests: XCTestCase {
         try await server.configureDirect(DirectNetworkConfig(enabled: true, port: directPort, token: rotated))
         let afterRotate = try request("/T/\(rotated)", on: directPort)
         XCTAssertEqual(afterRotate.status, 302)
-        XCTAssertTrue((afterRotate.headers["set-cookie"] ?? "").contains("tr_direct=\(rotated)"))
+        XCTAssertTrue((afterRotate.headers["set-cookie"] ?? "").contains("tr_direct="))
     }
 
     func testPerIPRateLimitIsolationAcrossDistinctClientIPs() async throws {
@@ -282,11 +301,12 @@ final class DirectShortTokenTests: XCTestCase {
         XCTAssertEqual(limitedSelfCookie.status, 429)
 
         // Distinct client IP with a valid cookie or fresh login is unaffected.
-        let okAltCookie = try request("/api/state", host: altIP, headers: ["Cookie": "tr_direct=\(token)"], on: directPort)
+        let altBootstrap = try request("/T/\(token)", host: altIP, on: directPort)
+        let okAltCookie = try request("/api/state", host: altIP, headers: ["Cookie": String(try XCTUnwrap(altBootstrap.headers["set-cookie"]).split(separator: ";")[0])], on: directPort)
         XCTAssertEqual(okAltCookie.status, 200)
         let okAlt = try request("/T/\(token)", host: altIP, on: directPort)
         XCTAssertEqual(okAlt.status, 302)
-        XCTAssertTrue((okAlt.headers["set-cookie"] ?? "").contains("tr_direct=\(token)"))
+        XCTAssertTrue((okAlt.headers["set-cookie"] ?? "").contains("tr_direct="))
     }
 
     func testCookieGuessesTriggerRateLimitAndBlockEvenValidCookieDuringCooldown() async throws {

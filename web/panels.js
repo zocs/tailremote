@@ -3,6 +3,7 @@ import { copyTextToClipboard } from './clipboard-data.js';
 import { displayModeControls, getDisplayModeVersion, viewerMatchTarget, windowsDisplayModes } from './display-mode.js';
 import { t } from './i18n.js';
 import { canSwapCtrlCmd } from './input.js';
+import { STREAM_FPS } from './stream-settings.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -357,7 +358,7 @@ export function installPanels({
     // Render cached displays immediately on open.
     renderDisplayList(hostSnapshot);
 
-    const showModes = hostSnapshot.displayModes !== false;
+    const showModes = hostSnapshot.displayModes !== false && !getCurrent()?.viewOnly && !hostSnapshot.viewOnly;
     let modeHost = null;
     const renderModeControls = (hostData) => {
       if (!modeHost || !showModes) return;
@@ -511,16 +512,28 @@ export function installPanels({
     const currentPrefs = getPrefs();
     if (!currentPrefs) return;
     currentPrefs.dataSaver = Boolean(enabled);
+    currentPrefs.resolution = enabled ? '1080p' : 'auto';
+    currentPrefs.fpsLimit = enabled ? 30 : 'auto';
+    currentPrefs.maxBitrateMbps = enabled ? 3 : null;
     const mode = streamMode(currentPrefs);
     currentPrefs.fps = mode.fps;
     save();
     refreshBadges();
     syncDataSaverUi?.(currentPrefs.dataSaver);
-    updateLiveStream({
-      fps: mode.fps,
-      updateBitrate: true,
-      maxBitrateMbps: mode.maxBitrateMbps,
-    });
+    updateLiveStream(mode);
+  }
+
+  function setStreamPreference(key, value) {
+    const prefs = getPrefs();
+    if (!prefs) return;
+    prefs[key] = value;
+    prefs.dataSaver = false;
+    const mode = streamMode(prefs);
+    prefs.fps = mode.fps;
+    save();
+    refreshBadges();
+    syncDataSaverUi?.(false);
+    updateLiveStream(mode);
   }
 
   $('qualityButton').onclick = () => {
@@ -542,6 +555,35 @@ export function installPanels({
       if (modeButtons[1]) modeButtons[1].setAttribute('aria-pressed', String(Boolean(isSaver)));
     };
     content.append(el('p', t('panel.streamModeDesc'), 'sub'));
+    selectField(content, t('stream.resolution'), [
+      ['auto', t('panel.automatic')], ['720p', '720p'], ['1080p', '1080p'], ['1440p', '1440p'], ['native', t('stream.native')],
+    ], prefs.resolution || 'auto', (value) => setStreamPreference('resolution', value));
+    selectField(content, t('stream.fps'), [['auto', t('panel.automatic')],
+      ...STREAM_FPS.map((fps) => [String(fps), fps + ' fps'])], String(prefs.fpsLimit || 'auto'),
+      (value) => setStreamPreference('fpsLimit', value === 'auto' ? 'auto' : Number(value)));
+    const bandwidthRow = el('label', null, 'field');
+    const bandwidth = el('input');
+    bandwidth.type = 'number';
+    bandwidth.min = '1';
+    bandwidth.max = '50';
+    bandwidth.step = '1';
+    bandwidth.placeholder = t('panel.automatic');
+    bandwidth.value = prefs.maxBitrateMbps ?? '';
+    bandwidth.setAttribute('aria-label', t('stream.bandwidth'));
+    bandwidth.onchange = () => {
+      const value = bandwidth.value.trim() === '' ? null : Number(bandwidth.value);
+      if (value !== null && (!Number.isInteger(value) || value < 1 || value > 50)) {
+        bandwidth.value = getPrefs()?.maxBitrateMbps ?? '';
+        showToast?.(t('stream.badBandwidth'), 4000);
+        return;
+      }
+      setStreamPreference('maxBitrateMbps', value);
+    };
+    bandwidthRow.append(el('span', t('stream.bandwidth')), bandwidth);
+    content.append(bandwidthRow);
+    content.append(el('p', t('stream.limits'), 'sub'));
+    const actualStream = el('p', t('stream.waiting'), 'streamActual');
+    content.append(actualStream);
     segmentedField(
       content,
       t('panel.statsHud'),
@@ -558,7 +600,7 @@ export function installPanels({
         refreshHud();
       },
     );
-    if (getHost()?.platform === 'windows') {
+    if (getHost()?.platform === 'windows' && !getCurrent()?.viewOnly && !getHost()?.viewOnly) {
       const cadBtn = el('button', t('panel.sendCad'), 'panelActionBtn');
       cadBtn.type = 'button';
       cadBtn.onclick = () => {
@@ -621,7 +663,7 @@ export function installPanels({
     details.append(readings);
     content.append(details);
     const wakeablePeers = getHost()?.wakeablePeers;
-    if (Array.isArray(wakeablePeers) && wakeablePeers.length > 0) {
+    if (!getCurrent()?.viewOnly && !getHost()?.viewOnly && Array.isArray(wakeablePeers) && wakeablePeers.length > 0) {
       const wolSection = el('div', null, 'wolSection');
       wolSection.append(el('div', t('wol.section'), 'wolTitle'));
       const wolList = el('div', null, 'wolList');
@@ -679,7 +721,6 @@ export function installPanels({
       document.visibilityState === 'visible' &&
       session === getCurrent() &&
       panel.open &&
-      details.open &&
       details.isConnected;
 
     function mediaReadout(record, implementation, efficient, timeKey, frameKey, previous) {
@@ -726,7 +767,6 @@ export function installPanels({
       const codec = report.get(inbound.codecId)?.mimeType?.split('/')[1];
       if (codec && getPrefs()?.codec === 'auto')
         codecSelect.options[0].text = t('panel.automaticCodec', { codec });
-      if (!details.open) return;
       const pair = report.get(report.get(inbound.transportId)?.selectedCandidatePairId);
       const dt = previousReceiver ? (inbound.timestamp - previousReceiver.timestamp) / 1000 : 0;
       const bits = (inbound.bytesReceived - previousReceiver?.bytesReceived) * 8;
@@ -746,6 +786,11 @@ export function installPanels({
         ? `${Math.round(pair.currentRoundTripTime * 1000)} ms RTT`
         : '';
       lastMbpsText = dt > 0 && bits >= 0 ? (bits / 1e6 / dt).toFixed(1) + ' Mbps' : '';
+      actualStream.textContent = t('stream.actual') + ': ' + join(
+        inbound.frameWidth && inbound.frameHeight && inbound.frameWidth + ' × ' + inbound.frameHeight,
+        Number.isFinite(inbound.framesPerSecond) && Math.round(inbound.framesPerSecond) + ' fps',
+        lastMbpsText,
+      );
       renderNetwork();
       previousReceiver = inbound;
     }
@@ -765,7 +810,6 @@ export function installPanels({
     details.ontoggle = () => {
       stopStats?.();
       stopStats = null;
-      if (!details.open) return;
       const session = getCurrent();
       if (session?.id && isVisible(session)) {
         resetSessionStats(session);
@@ -777,6 +821,7 @@ export function installPanels({
         stopStats = subscribeRtcStats(onStatsTick);
       }
     };
+    details.ontoggle();
     const current = getCurrent();
     if (current) {
       const cached = getLatestRtcStats?.(current);

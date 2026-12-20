@@ -3,6 +3,10 @@ import Darwin
 import Foundation
 import ImageIO
 
+private struct FileAccessDenied: Error {
+    let response: HostResponse
+}
+
 struct HostRequest: Sendable {
     let method: String
     let path: String
@@ -13,6 +17,8 @@ struct HostRequest: Sendable {
     let clientIP: String?
     let hostHeader: String?
     let query: [String: String]
+    let sessionID: String?
+    let authSession: String?
 
     init(
         method: String,
@@ -23,7 +29,9 @@ struct HostRequest: Sendable {
         directToken: String?,
         clientIP: String?,
         hostHeader: String?,
-        query: [String: String] = [:]
+        query: [String: String] = [:],
+        sessionID: String? = nil,
+        authSession: String? = nil
     ) {
         self.method = method
         self.path = path
@@ -34,6 +42,8 @@ struct HostRequest: Sendable {
         self.clientIP = clientIP
         self.hostHeader = hostHeader
         self.query = query
+        self.sessionID = sessionID
+        self.authSession = authSession
     }
 }
 
@@ -96,6 +106,7 @@ actor HostHTTPServer {
     private var directListener: TailHTTPServer?
     private var directTask: Task<Void, Never>?
     private var directConfig = DirectNetworkConfig()
+    private var directSessions: [String: Date] = [:]
     private var directGeneration: UInt64 = 0
     private var authFailures: [String: [Date]] = [:]
 
@@ -192,6 +203,7 @@ actor HostHTTPServer {
 
     func stop() async {
         directGeneration &+= 1
+        directSessions.removeAll()
         directConfig.enabled = false
         await stopDirect()
         await listener.stop()
@@ -215,12 +227,17 @@ actor HostHTTPServer {
         try await listener.run { request in await self.httpResponse(to: request) }
     }
 
+    private func applyDirectConfig(_ config: DirectNetworkConfig) {
+        if !config.enabled || config.token != directConfig.token { directSessions.removeAll() }
+        directConfig = config
+    }
+
     func configureDirect(_ config: DirectNetworkConfig) async throws {
         directGeneration &+= 1
         let gen = directGeneration
 
         if !config.enabled {
-            directConfig = config
+            applyDirectConfig(config)
             clearAllAuthFailures()
             await stopDirect()
             return
@@ -236,7 +253,7 @@ actor HostHTTPServer {
 
         let needsRestart = !listenerAlive || directConfig.port != config.port
         guard needsRestart else {
-            directConfig = config
+            applyDirectConfig(config)
             clearAllAuthFailures()
             return
         }
@@ -268,7 +285,7 @@ actor HostHTTPServer {
         let oldTask = directTask
         directListener = newServer
         directTask = newTask
-        directConfig = config
+        applyDirectConfig(config)
         clearAllAuthFailures()
 
         if let oldServer {
@@ -409,7 +426,7 @@ actor HostHTTPServer {
             if let retryAfter = rateLimitRetryAfter(peerIP) {
                 return rateLimitedResponse(retryAfter: retryAfter)
             }
-            if !directConfig.token.isEmpty && DirectNetworkConfig.constantTimeEqual(cookieValue, directConfig.token) {
+            if let expiry = directSessions[cookieValue], expiry > Date() {
                 authenticated = true
             } else {
                 recordAuthFailure(peerIP)
@@ -531,7 +548,7 @@ actor HostHTTPServer {
         if let retryAfter = rateLimitRetryAfter(peerIP) {
             return rateLimitedResponse(retryAfter: retryAfter)
         }
-        let candidate = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        let candidate = token
         guard DirectNetworkConfig.tokenMatches(candidate, expected: directConfig.token) else {
             recordAuthFailure(peerIP)
             return .error("Incorrect passcode.", status: 401, authRequired: true)
@@ -559,7 +576,13 @@ actor HostHTTPServer {
     }
 
     private func makeDirectCookie(token: String) -> String {
-        "\(Self.directCookieName)=\(token); HttpOnly; SameSite=Lax; Path=/"
+        guard directConfig.enabled, DirectNetworkConfig.constantTimeEqual(token, directConfig.token) else { return makeClearDirectCookie() }
+        directSessions = directSessions.filter { $0.value > Date() }
+        if directSessions.count >= 1024, let oldest = directSessions.min(by: { $0.value < $1.value }) { directSessions.removeValue(forKey: oldest.key) }
+        let session = LocalKeyStore.generateKey()
+        guard !session.isEmpty else { return makeClearDirectCookie() }
+        directSessions[session] = Date().addingTimeInterval(86400)
+        return "\(Self.directCookieName)=\(session); HttpOnly; SameSite=Lax; Path=/; Max-Age=86400"
     }
 
     private func makeClearDirectCookie() -> String {
@@ -573,7 +596,18 @@ actor HostHTTPServer {
 
     // MARK: - Shared File & API Handlers
 
-    private nonisolated func handleFileUpload(_ request: HTTPRequest) async -> HostResponse {
+    private func checkFilePermission(_ input: HostRequest) async throws {
+        if input.direct {
+            guard directConfig.enabled, input.directToken == directConfig.token,
+                  let cookie = input.authSession, let expiry = directSessions[cookie], expiry > Date() else {
+                throw FileAccessDenied(response: .error("Direct access has expired.", status: 401))
+            }
+        }
+        let response = try await handler(input)
+        if response.status != 200 { throw FileAccessDenied(response: response) }
+    }
+
+    private nonisolated func handleFileUpload(_ request: HTTPRequest, permission: @escaping @Sendable () async throws -> Void) async -> HostResponse {
         let filename = request.headers["x-filename"] ?? "file"
         let relativePath = request.headers["x-relative-path"]
         let transferId = request.headers["x-transfer-id"]
@@ -581,11 +615,18 @@ actor HostHTTPServer {
         let destination = (request.headers["x-destination"] ?? "downloads").lowercased()
         let destinationPath = request.headers["x-destination-path"]
         do {
+            try await permission()
             let (targetURL, handle, storedPath, releaseLease) = try await createUpload(filename, destination, relativePath, transferId, isDirectory, destinationPath)
             defer { releaseLease?() }
             var bytesWritten: Int64 = 0
             if isDirectory || handle == nil {
-                while (try await request.nextBodyChunk()) != nil {}
+                do {
+                    try await permission()
+                    while (try await request.nextBodyChunk()) != nil { try await permission() }
+                } catch {
+                    try? await HTTPFileIO.run { try FileManager.default.removeItem(at: targetURL) }
+                    throw error
+                }
                 return try .json([
                     "name": targetURL.lastPathComponent,
                     "path": storedPath,
@@ -597,8 +638,10 @@ actor HostHTTPServer {
             let writeThreshold = 65536
             var pending = Data()
             do {
+                try await permission()
                 while let chunk = try await request.nextBodyChunk() {
                     try await pacer.pace(bytes: chunk.count)
+                    try await permission()
                     let batch: Data
                     if pending.isEmpty && chunk.count >= writeThreshold {
                         batch = chunk
@@ -612,6 +655,7 @@ actor HostHTTPServer {
                     bytesWritten += Int64(batch.count)
                 }
                 let tail = pending
+                try await permission()
                 try await HTTPFileIO.run {
                     if !tail.isEmpty { try fileHandle.write(contentsOf: tail) }
                     try fileHandle.close()
@@ -630,6 +674,8 @@ actor HostHTTPServer {
                 "destination": destination,
                 "size": bytesWritten
             ])
+        } catch let error as FileAccessDenied {
+            return error.response
         } catch let error as TailHTTPConnection.FramingError {
             return .error("Invalid HTTP request body.", status: error.status)
         } catch let error as PlatformError {
@@ -639,12 +685,15 @@ actor HostHTTPServer {
         }
     }
 
-    private nonisolated func handleFileDownload(_ request: HTTPRequest) async -> HostResponse {
+    private nonisolated func handleFileDownload(_ request: HTTPRequest, permission: @escaping @Sendable () async throws -> Void) async -> HostResponse {
         guard let token = request.query["token"], !token.isEmpty,
               let entry = await downloadLookup(token),
-              let body = try? await HTTPFileIO.run({ try HTTPFileBody(url: entry.url) }) else {
+              let body = try? await HTTPFileIO.run({ try HTTPFileBody(url: entry.url, permission: permission) }) else {
             return .error("File is no longer available.", status: 404)
         }
+        do { try await permission() }
+        catch let error as FileAccessDenied { return error.response }
+        catch { return .error("Session access denied.", status: 403) }
         let encoded = entry.name.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? "download"
         var asciiFallback = ""
         asciiFallback.reserveCapacity(entry.name.count)
@@ -704,14 +753,21 @@ actor HostHTTPServer {
     }
 
     private func response(to request: HTTPRequest, local: Bool, direct: Bool, origin: String, clientIP: String?, hostHeader: String?, inlineStatus: Bool = true) async -> HostResponse {
+        let fileInput = HostRequest(method: request.method, path: request.path, body: Data(), local: local, direct: direct, directToken: direct ? directConfig.token : nil, clientIP: clientIP, hostHeader: hostHeader, sessionID: request.headers["x-tailremote-session"], authSession: direct ? extractDirectCookie(request) : nil)
+        let filePermission: @Sendable () async throws -> Void = { try await self.checkFilePermission(fileInput) }
+        if request.path.hasPrefix("/api/files/") {
+            do { try await filePermission() }
+            catch let error as FileAccessDenied { return error.response }
+            catch { return .error("Session access denied.", status: 403) }
+        }
         if request.path == "/api/files/upload" && request.method == "POST" {
             guard originMatches(request.headers["origin"], expected: origin) else {
                 return .error("Open this action from TailRemote.", status: 403)
             }
-            return await handleFileUpload(request)
+            return await handleFileUpload(request, permission: filePermission)
         }
         if request.path == "/api/files/download" && request.method == "GET" {
-            return await handleFileDownload(request)
+            return await handleFileDownload(request, permission: filePermission)
         }
         if request.path.hasPrefix("/api/") {
             if request.method != "GET" && !originMatches(request.headers["origin"], expected: origin) {
@@ -730,8 +786,16 @@ actor HostHTTPServer {
                     directToken: token,
                     clientIP: clientIP,
                     hostHeader: hostHeader,
-                    query: request.query
+                    query: request.query,
+                    sessionID: request.headers["x-tailremote-session"],
+                    authSession: direct ? extractDirectCookie(request) : nil
                 )
+                if direct {
+                    guard directConfig.enabled, token == directConfig.token, let cookie = input.authSession,
+                          let expiry = directSessions[cookie], expiry > Date() else {
+                        return .error("Direct access has expired.", status: 401, authRequired: true)
+                    }
+                }
                 return try await handler(input)
             } catch HTTPBodyError.payloadTooLarge {
                 return .error("Request body too large.", status: 413)

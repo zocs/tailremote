@@ -40,24 +40,59 @@ final class SessionOwnershipTests: XCTestCase {
         token: String,
         displayID: String,
         clientIP: String,
-        clientID: String? = "device-a-11111111"
+        clientID: String? = "device-a-11111111",
+        viewOnly: Bool = false,
+        authSession: String? = nil
     ) async throws -> String {
         var payload: [String: Any] = [
             "sdp": sampleSDP,
             "displayID": displayID,
             "fps": 60,
             "audio": false,
-            "showCursor": false
+            "showCursor": false,
+            "viewOnly": viewOnly
         ]
         if let clientID { payload["clientId"] = clientID }
         let body = try JSONSerialization.data(withJSONObject: payload)
         let resp = await host.handle(HostRequest(
             method: "POST", path: "/api/offer", body: body,
             local: false, direct: true, directToken: token,
-            clientIP: clientIP, hostHeader: "192.168.1.10:7444"
+            clientIP: clientIP, hostHeader: "192.168.1.10:7444", authSession: authSession
         ))
         XCTAssertEqual(resp.status, 200)
         return try XCTUnwrap(try parseJSON(resp.body)["sessionID"] as? String)
+    }
+
+    @MainActor
+    func testViewOnlyBlocksSensitiveRoutesAndMissingSessionHeader() async throws {
+        let host = HostController()
+        let token = "A3K9M7"
+        host.directConfig = DirectNetworkConfig(enabled: true, port: 7444, token: token)
+        defer { host.media.endDirectViewers() }
+        guard let displayID = host.displays.list().first?["id"] as? String else { throw XCTSkip("No display") }
+        let peer = "203.0.113.5"
+        let id = try await createDirectSession(host: host, token: token, displayID: displayID, clientIP: peer, viewOnly: true, authSession: "cookie-a")
+        for header in [nil, id] as [String?] {
+            for (method, path) in [("GET", "/api/clipboard"), ("POST", "/api/clipboard"), ("POST", "/api/files/upload"), ("GET", "/api/files/download"), ("POST", "/api/displays"), ("POST", "/api/wake"), ("POST", "/api/update/install"), ("GET", "/api/drop-target")] {
+                let response = await host.handle(HostRequest(method: method, path: path, body: Data("{}".utf8), local: false, direct: true, directToken: token, clientIP: peer, hostHeader: "192.168.1.10:7444", sessionID: header, authSession: "cookie-a"))
+                XCTAssertEqual(response.status, 403, path)
+                XCTAssertEqual(try parseJSON(response.body)["code"] as? String, "view-only", path)
+            }
+        }
+        let wrongCookie = await host.handle(HostRequest(method: "POST", path: "/api/sessions/\(id)/access", body: Data("{\"viewOnly\":false}".utf8), local: false, direct: true, directToken: token, clientIP: peer, hostHeader: "192.168.1.10:7444", authSession: "cookie-b"))
+        XCTAssertEqual(wrongCookie.status, 403)
+        let invalidSize = await host.handle(HostRequest(method: "POST", path: "/api/sessions/\(id)/stream", body: Data("{\"maxWidth\":1920}".utf8), local: false, direct: true, directToken: token, clientIP: peer, hostHeader: "192.168.1.10:7444", authSession: "cookie-a"))
+        XCTAssertEqual(invalidSize.status, 400)
+        for payload in ["{\"maxWidth\":1920,\"maxHeight\":1080}", "{\"maxWidth\":null,\"maxHeight\":null}"] {
+            let stream = await host.handle(HostRequest(method: "POST", path: "/api/sessions/\(id)/stream", body: Data(payload.utf8), local: false, direct: true, directToken: token, clientIP: peer, hostHeader: "192.168.1.10:7444", authSession: "cookie-a"))
+            XCTAssertEqual(stream.status, 200)
+        }
+        host.media.setHostViewOnly(true)
+        let cannotRelax = await host.handle(HostRequest(method: "POST", path: "/api/sessions/\(id)/access", body: Data("{\"viewOnly\":false}".utf8), local: false, direct: true, directToken: token, clientIP: peer, hostHeader: "192.168.1.10:7444", authSession: "cookie-a"))
+        XCTAssertEqual(cannotRelax.status, 200)
+        XCTAssertEqual(try parseJSON(cannotRelax.body)["viewOnly"] as? Bool, true)
+        host.media.setHostViewOnly(false)
+        XCTAssertEqual(host.media.effectiveViewOnly(sessionID: id), false)
     }
 
     @MainActor

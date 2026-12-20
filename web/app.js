@@ -10,6 +10,8 @@ import { installMobileUI } from './mobile-ui.js';
 import { installPanels } from './panels.js';
 import { $, initOverlay } from './overlay.js';
 import { codecName, initSession } from './session.js';
+import { normalizeStreamPreferences, streamSettings, streamSize } from './stream-settings.js';
+import { readStorage, writeStorage } from './storage.js';
 
 function measureViewerHz() {
   return new Promise((resolve) => {
@@ -48,6 +50,10 @@ const DEFAULTS = {
   view: 'fit',
   hud: false,
   hdr: false,
+  resolution: 'auto',
+  fpsLimit: 'auto',
+  maxBitrateMbps: null,
+  viewOnly: false,
 };
 
 startViewer();
@@ -69,6 +75,8 @@ function startViewer() {
   let hideTimer;
   let viewerHz = 60;
   let selectionGeneration = 0;
+  let requestedViewOnly = readStorage('tailremote.viewOnly') === '1'
+    || new URLSearchParams(location.search).get('viewOnly') === '1';
 
   const getHost = () => host;
   const getDisplay = () => display;
@@ -83,13 +91,13 @@ function startViewer() {
   const getPrefs = () => prefs;
   let swapCtrlCmd = false;
   try {
-    swapCtrlCmd = localStorage.getItem('tailremote.swapCtrlCmd') === '1';
+    swapCtrlCmd = readStorage('tailremote.swapCtrlCmd') === '1';
   } catch {}
   const getSwapCtrlCmd = () => swapCtrlCmd;
   const setSwapCtrlCmd = (enabled) => {
     swapCtrlCmd = Boolean(enabled);
     try {
-      localStorage.setItem('tailremote.swapCtrlCmd', swapCtrlCmd ? '1' : '0');
+      writeStorage('tailremote.swapCtrlCmd', swapCtrlCmd ? '1' : '0');
     } catch {}
     input?.releaseAll?.();
   };
@@ -105,12 +113,8 @@ function startViewer() {
     return [30, 60, 90, 120].filter((f) => f <= cap);
   }
   function streamMode(p = prefs) {
-    const dataSaver = Boolean(p?.dataSaver);
     const tiers = availableFps();
-    return {
-      fps: dataSaver ? 30 : tiers[tiers.length - 1] || 60,
-      maxBitrateMbps: dataSaver ? 3 : null,
-    };
+    return streamSettings(p || {}, display, touchViewer, tiers[tiers.length - 1] || 60);
   }
 
   const viewerHzReady = measureViewerHz().then((hz) => {
@@ -123,9 +127,7 @@ function startViewer() {
         const cur = getCurrent();
         if (cur?.id && cur.pc?.connectionState === 'connected') {
           api('/api/sessions/' + encodeURIComponent(cur.id) + '/stream', 'POST', {
-            fps: nextFps,
-            updateBitrate: true,
-            maxBitrateMbps: null,
+            ...streamMode(prefs),
           }).catch(() => {});
         }
       }
@@ -137,7 +139,7 @@ function startViewer() {
   function save() {
     if (!display || !prefs) return;
     try {
-      localStorage.setItem(prefKey(), JSON.stringify(prefs));
+      writeStorage(prefKey(), JSON.stringify(prefs));
     } catch {}
   }
   const setLabel = (id, text) => {
@@ -155,8 +157,31 @@ function startViewer() {
     const curH = isWin ? (display.pixelHeight || display.height) : display.height;
     const mismatch = !phoneViewer && (curW !== target.width || curH !== target.height);
     $('displayMismatchDot').hidden = !mismatch;
-    setLabel('qualityButton', prefs.dataSaver ? t('panel.dataSaver') : t('panel.auto'));
+    setLabel('qualityButton', t('toolbar.stream'));
     $('qualityButton').title = t('toolbar.streamTitle');
+    refreshAccess();
+  }
+
+  function refreshAccess() {
+    const hostRestricted = Boolean(getCurrent() ? getCurrent().hostViewOnly : host?.viewOnly);
+    const restricted = Boolean(getCurrent()?.viewOnly || prefs?.viewOnly || requestedViewOnly || hostRestricted);
+    const button = $('viewOnlyButton');
+    if (button) {
+      button.setAttribute('aria-pressed', String(restricted));
+      button.disabled = hostRestricted;
+      button.title = hostRestricted ? t('access.hostOnly') : t('access.toggle');
+    }
+    if ($('connectViewOnly')) $('connectViewOnly').disabled = hostRestricted;
+    stage.classList.toggle('view-only', restricted);
+    document.body.classList.toggle('view-only', restricted);
+    for (const id of ['addVirtualButton', 'switchDirection', 'updateButton']) {
+      const element = $(id);
+      if (element) element.disabled = restricted;
+    }
+    for (const id of ['mouseDock', 'dockKeyboard', 'keyBar', 'softKeyboard', 'mouseButton']) {
+      const element = $(id);
+      if (element) element.inert = restricted;
+    }
   }
 
   function restoreStageFocus(expectedEl) {
@@ -265,7 +290,7 @@ function startViewer() {
 
   let hasPlayedFirstFrame = false;
   let initialHideUntil = 0;
-  let toolbarPinned = localStorage.getItem('tailremote.pinBar') === '1';
+  let toolbarPinned = readStorage('tailremote.pinBar') === '1';
   function refreshPin() {
     const btn = $('pinBarButton');
     btn.setAttribute('aria-pressed', String(toolbarPinned));
@@ -280,7 +305,7 @@ function startViewer() {
   }
   $('pinBarButton').onclick = () => {
     toolbarPinned = !toolbarPinned;
-    localStorage.setItem('tailremote.pinBar', toolbarPinned ? '1' : '0');
+    writeStorage('tailremote.pinBar', toolbarPinned ? '1' : '0');
     refreshPin();
     restoreStageFocus($('pinBarButton'));
   };
@@ -334,7 +359,7 @@ function startViewer() {
         location.pathname.split('/')[1] === 'display'
           ? decodeURIComponent(location.pathname.split('/')[2] || '')
           : null;
-      const id = routeID ?? localStorage.getItem('tailremote.lastDisplay');
+      const id = routeID ?? readStorage('tailremote.lastDisplay');
       let next = host.displays.find((d) => d.id === id);
       const fellBackFromRoute = Boolean(routeID && !next);
       next ??= host.displays.find((d) => d.primary) || host.displays[0];
@@ -365,7 +390,7 @@ function startViewer() {
     if (!isSelectionCurrent(generation)) return;
     await viewerHzReady;
     if (!isSelectionCurrent(generation)) return;
-    if (next.isVirtual && matchViewer && !phoneViewer) {
+    if (next.isVirtual && matchViewer && !phoneViewer && !host.viewOnly && !prefs?.viewOnly) {
       const isWin = host.platform === 'windows';
       const target = viewerMatchTarget(host.platform, { virtual: true });
       const curW = isWin ? (next.pixelWidth || next.width) : next.width;
@@ -387,10 +412,12 @@ function startViewer() {
     syncCursorBaked();
     let saved = {};
     try {
-      const parsed = JSON.parse(localStorage.getItem(prefKey()) || '{}');
+      const parsed = JSON.parse(readStorage(prefKey()) || '{}');
       if (parsed && typeof parsed === 'object') saved = parsed;
     } catch {}
     prefs = Object.fromEntries(Object.entries(DEFAULTS).map(([key, value]) => [key, saved[key] ?? value]));
+    Object.assign(prefs, normalizeStreamPreferences(prefs));
+    prefs.viewOnly = requestedViewOnly;
     if (saved.dataSaver === undefined) {
       const oldBitrate = String(saved.maxBitrate ?? '');
       prefs.dataSaver = oldBitrate === '1' || oldBitrate === '6' || (typeof saved.fps === 'number' && saved.fps <= 30);
@@ -401,7 +428,7 @@ function startViewer() {
     prefs.fps = streamMode(prefs).fps;
     const hostCodecs = Array.isArray(host.codecs) ? host.codecs : [];
     if (prefs.codec !== 'auto' && !hostCodecs.includes(prefs.codec)) prefs.codec = 'auto';
-    localStorage.setItem('tailremote.lastDisplay', display.id);
+    writeStorage('tailremote.lastDisplay', display.id);
     const path = '/display/' + encodeURIComponent(display.id);
     if (push) history.pushState(null, '', path);
     else if (location.pathname !== path) history.replaceState(null, '', path);
@@ -437,6 +464,7 @@ function startViewer() {
           displayId: display.id,
           fps: mode.fps,
           maxBitrateMbps: mode.maxBitrateMbps,
+          ...streamSize(prefs, display, touchViewer),
           updateBitrate: true,
           showCursor: touchViewer && prefs.touch === 'touch',
         });
@@ -514,6 +542,7 @@ function startViewer() {
     onDisplayChange: createDisplayConfigHandler,
     getInput: () => input,
     getTransfer: () => transfer,
+    onAccessChange: refreshAccess,
   });
   overlay = initOverlay({
     getHost,
@@ -524,6 +553,26 @@ function startViewer() {
     reveal,
     load,
   });
+
+  async function setRequestedViewOnly(value) {
+    requestedViewOnly = Boolean(value);
+    if ($('connectViewOnly')) $('connectViewOnly').checked = requestedViewOnly;
+    writeStorage('tailremote.viewOnly', requestedViewOnly ? '1' : '0');
+    if (prefs) { prefs.viewOnly = requestedViewOnly; save(); }
+    const active = getCurrent();
+    try { await active?.setViewOnly?.(requestedViewOnly); }
+    catch (error) { transfer?.showToast(error.message, 5000); }
+    refreshAccess();
+  }
+  if ($('viewOnlyButton')) $('viewOnlyButton').onclick = () => {
+    void setRequestedViewOnly(!Boolean(getCurrent()?.viewOnly || requestedViewOnly));
+  };
+  const connectViewOnly = $('connectViewOnly');
+  if (connectViewOnly) {
+    connectViewOnly.checked = requestedViewOnly;
+    connectViewOnly.onchange = () => { void setRequestedViewOnly(connectViewOnly.checked); };
+  }
+  refreshAccess();
 
   $('revealBar').onclick = (e) => {
     reveal();
@@ -536,6 +585,9 @@ function startViewer() {
     if (overlay.hostUpdating || !display || !prefs) return;
     session.resetStartupRecovery();
     prefs.dataSaver = true;
+    prefs.resolution = '1080p';
+    prefs.fpsLimit = 30;
+    prefs.maxBitrateMbps = 3;
     prefs.fps = streamMode(prefs).fps;
     save();
     refreshBadges();

@@ -255,6 +255,48 @@ void tr_panel_relayout(tr_wl_panel_t *p) {
     p->dirty = true;
 }
 
+void tr_panel_action_commit_token_edit(tr_wl_panel_t *p) {
+    if (!tr_settings_is_valid_custom_token(p->state.token_buf)) {
+        tr_panel_show_toast(p, "Token: 8-64 letters, digits, _ or -", 2600);
+        return;
+    }
+    char payload[96], err[128] = {0};
+    snprintf(payload, sizeof(payload), "{\"token\":\"%s\"}", p->state.token_buf);
+    if (!tr_panel_post_local_direct(p->state.host_port, payload, &p->state, err, sizeof(err))) {
+        tr_panel_show_toast(p, err[0] ? err : "Could not save token", 2200);
+        return;
+    }
+    p->state.token_editing = false;
+    tr_panel_update_direct_url_and_qr(&p->state);
+    tr_panel_invalidate_refresh(p);
+    tr_panel_show_toast(p, "Access token updated", 1800);
+}
+
+void tr_panel_action_connect_url(tr_wl_panel_t *p) {
+    if (!tr_panel_launch_url(p->state.connect_url)) {
+        tr_panel_show_toast(p, "Enter a valid http:// or https:// URL", 2400);
+        return;
+    }
+    p->state.connect_editing = false;
+    tr_panel_show_toast(p, "Opening viewer", 1600);
+}
+
+static void action_toggle_view_only(tr_wl_panel_t *p) {
+    char response[1024];
+    const char *body = NULL;
+    size_t length = 0;
+    int status = 0;
+    const char *payload = p->state.view_only ? "{\"viewOnly\":false}" : "{\"viewOnly\":true}";
+    if (!tr_panel_local_http_request(p->state.host_port, "POST", "/api/sharing", payload, 1500,
+            response, sizeof(response), &body, &length, &status) || status != 200) {
+        tr_panel_show_toast(p, "Could not update sharing policy", 2200);
+        return;
+    }
+    p->state.view_only = !p->state.view_only;
+    tr_panel_invalidate_refresh(p);
+    tr_panel_show_toast(p, p->state.view_only ? "View-only sharing enabled" : "Remote control allowed", 1800);
+}
+
 static void action_toggle_direct(tr_wl_panel_t *p) {
     if (!p->state.host_running || p->state.host_port == 0) {
         tr_panel_show_toast(p, "Start TailRemote host to enable Direct Network", 2200);
@@ -474,7 +516,26 @@ void tr_panel_handle_click(tr_wl_panel_t *p, tr_hit_t hit) {
         p->state.port_err = false;
         p->dirty = true;
     }
+    if (hit.kind != TR_HIT_DIRECT_TOKEN) p->state.token_editing = false;
+    if (hit.kind != TR_HIT_CONNECT_URL && hit.kind != TR_HIT_CONNECT) p->state.connect_editing = false;
     switch (hit.kind) {
+    case TR_HIT_VIEW_ONLY:
+        action_toggle_view_only(p);
+        break;
+    case TR_HIT_DIRECT_TOKEN:
+        p->state.token_editing = true;
+        p->state.port_editing = false;
+        snprintf(p->state.token_buf, sizeof(p->state.token_buf), "%s", p->state.direct_token);
+        p->dirty = true;
+        tr_panel_show_toast(p, "Edit token, Enter saves, Esc cancels", 2200);
+        break;
+    case TR_HIT_CONNECT_URL:
+        p->state.connect_editing = true;
+        p->dirty = true;
+        break;
+    case TR_HIT_CONNECT:
+        tr_panel_action_connect_url(p);
+        break;
     case TR_HIT_CLOSE_BTN:
         p->running = false;
         break;
@@ -483,6 +544,8 @@ void tr_panel_handle_click(tr_wl_panel_t *p, tr_hit_t hit) {
             p->state.share_tab = TR_TAB_TAILSCALE;
             if (p->cfg.fuzz_steps == 0) (void)tr_settings_save_share_tab_is_direct(false);
             tr_panel_relayout(p);
+            tr_panel_start_peer_probe_async(p);
+            tr_panel_start_refresh_async(p);
         }
         break;
     case TR_HIT_TAB_DIRECT:

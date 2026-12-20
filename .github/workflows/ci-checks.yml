@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - main
+      - feat/remote-desktop-controls
     paths:
       - 'web/**'
       - 'scripts/minify-web.py'
@@ -208,9 +209,20 @@ jobs:
             -DCMAKE_C_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" \
             -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
           cmake --build build-linux-asan --parallel --target \
-            test_proc test_tailhttp_guards test_wol test_capture_fit test_input_keymap test_input_xkb test_transfer_pacer test_update_check test_panel_browser test_local_auth test_serve_error_log test_tailscale test_tailscale_proxy_peer test_transfer_sanitize test_vaapi_hevc_geom test_vdisp_lifecycle
+            test_proc test_tailhttp_guards test_wol test_capture_fit test_input_keymap test_input_xkb test_transfer_pacer test_update_check test_panel_browser test_local_auth test_serve_error_log test_tailscale test_tailscale_proxy_peer test_transfer_sanitize test_vaapi_hevc_geom test_vdisp_lifecycle test_remote_controls
           ctest --test-dir build-linux-asan --output-on-failure \
-            -R "^(test_proc|test_tailhttp_guards|test_wol|test_capture_fit|test_input_keymap|test_input_xkb|test_transfer_pacer|test_update_check|test_panel_browser|test_local_auth|test_serve_error_log|test_tailscale|test_tailscale_proxy_peer|test_transfer_sanitize|test_vaapi_hevc_geom|test_vdisp_lifecycle)$"
+            -R "^(test_proc|test_tailhttp_guards|test_wol|test_capture_fit|test_input_keymap|test_input_xkb|test_transfer_pacer|test_update_check|test_panel_browser|test_local_auth|test_serve_error_log|test_tailscale|test_tailscale_proxy_peer|test_transfer_sanitize|test_vaapi_hevc_geom|test_vdisp_lifecycle|test_remote_controls)$"
+
+      - name: Upload Linux host for testing
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: linux-host-testing
+          path: |
+            build-linux/tailremote
+            web/
+            LICENSE
+            THIRD_PARTY_LICENSES.md
+          if-no-files-found: error
 
   macos-tests:
     name: macOS HostHTTPServerTests
@@ -239,3 +251,17 @@ jobs:
 
       - name: Run macOS release contract tests
         run: python3 -m unittest -v tests/macos/test_release_contract.py
+
+      - name: Package ad-hoc signed macOS app for testing
+        env:
+          SIGN_IDENTITY: '-'
+        run: |
+          ./macos/build.sh --debug
+          ditto -c -k --sequesterRsrc --keepParent macos/.build/TailRemote.app macos/.build/TailRemote-testing.zip
+
+      - name: Upload macOS app for testing
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: macos-app-testing
+          path: macos/.build/TailRemote-testing.zip
+          if-no-files-found: error

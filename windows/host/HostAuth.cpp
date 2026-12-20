@@ -46,10 +46,54 @@ static bool extractDirectCookie(const Req& req, std::string& out) {
     }
     return false;
 }
-bool isDirectCookieValid(const Req& req, const std::string& token) {
-    if (token.empty()) return false;
-    std::string val;
-    return extractDirectCookie(req, val) && constantTimeEqual(val, token);
+std::string directCookieOwner(const Req& req) {
+    std::string val; extractDirectCookie(req, val); return val;
+}
+// Caller holds state.mutex.
+bool isDirectCookieValid(const Req& req, const HostState& state) {
+    const auto val = directCookieOwner(req);
+    for (const auto& cookie : state.directCookies) if (constantTimeEqual(val, cookie)) return true;
+    return false;
+}
+bool enforceSessionAccess(const Req& req, Res& res, bool isDirect, HostState& state) {
+    if (!isDirect && state.local(req)) return true;
+    const bool sensitive = req.path == "/api/clipboard" || req.path == "/api/drop-target" ||
+        req.path.starts_with("/api/files/") || req.path == "/api/wake" ||
+        req.path == "/api/update/install" ||
+        (req.path == "/api/control-state" && req.method == "POST") ||
+        (req.path.starts_with("/api/displays") && req.method != "GET" && req.method != "HEAD");
+    // Keep synchronous side effects serialized with policy changes until response completion.
+    // File streams recheck on each chunk so downgrade cancels their remaining work.
+    if (sensitive && !req.path.starts_with("/api/files/") && !res.accessGuard)
+        res.accessGuard = std::make_shared<std::unique_lock<std::mutex>>(state.sensitiveMutex);
+    const auto owner = isDirect ? directCookieOwner(req) : peerIP(req);
+    const auto sid = req.get_header_value("X-TailRemote-Session");
+    std::lock_guard lock(state.mutex);
+    if (isDirect && (!state.directCfg.enabled || !isDirectCookieValid(req, state))) {
+        replyError(res, "Authentication required", 401); return false;
+    }
+    bool restricted = state.viewOnly;
+    if (!sid.empty()) {
+        auto it = state.sessions.find(sid);
+        if (it == state.sessions.end() || it->second.owner != owner || it->second.direct != isDirect) {
+            replyError(res, "Session closed", 403); return false;
+        }
+        if (req.path.starts_with("/api/sessions/") &&
+            !req.path.starts_with("/api/sessions/" + sid + "/") && req.path != "/api/sessions/" + sid) {
+            replyError(res, "Session mismatch", 403); return false;
+        }
+        restricted = restricted || it->second.session->viewOnly();
+    } else if (sensitive) {
+        // A missing header must never select an unrestricted session implicitly.
+        for (const auto& [id, active] : state.sessions)
+            if (active.owner == owner && active.direct == isDirect && active.session->viewOnly()) restricted = true;
+    }
+    if (sensitive && restricted) {
+        auto doc = MutJsonDoc::object();
+        doc.root().set("error", "This session is view-only").set("code", "view-only");
+        reply(res, doc, 403); return false;
+    }
+    return true;
 }
 
 namespace {
@@ -228,16 +272,19 @@ bool checkBodyLimit(const Req& r, Res& res) {
 enum class DirectAuthResult { Wrong, Ok, RateLimited };
 
 DirectAuthResult attemptDirectTokenAuth(std::mutex& mutex, const DirectConfig& directCfg,
-                                        AuthFailures& authFailures, const std::string& peer,
+                                        AuthFailures& authFailures, std::vector<std::string>& cookies, const std::string& peer,
                                         const std::string& candidate, int& retryAfterOut,
                                         std::string& matchedTokenOut) {
     const auto now = Clock::now();
     std::lock_guard lock(mutex);
     retryAfterOut = rateLimitRetryAfterLocked(authFailures, peer, now);
     if (retryAfterOut > 0) return DirectAuthResult::RateLimited;
-    if (directTokenMatches(candidate, directCfg.token)) {
+    if (directCfg.enabled && directTokenMatches(candidate, directCfg.token)) {
         clearAuthFailuresLocked(authFailures, peer);
-        matchedTokenOut = directCfg.token;
+        matchedTokenOut = generateDirectCookie();
+        if (matchedTokenOut.empty()) return DirectAuthResult::Wrong;
+        if (cookies.size() >= 256) cookies.erase(cookies.begin());
+        cookies.push_back(matchedTokenOut);
         return DirectAuthResult::Ok;
     }
     recordAuthFailureLocked(authFailures, peer, now);
@@ -274,6 +321,7 @@ void registerTailnetAuth(http::Server& server, HostState& state) {
         if (!checkBodyLimit(r, res)) {
             return http::Server::HandlerResponse::Handled;
         }
+        if (!enforceSessionAccess(r, res, false, state)) return http::Server::HandlerResponse::Handled;
         return http::Server::HandlerResponse::Unhandled;
     });
 }
@@ -307,7 +355,7 @@ void registerDirectAuth(http::Server& srv, HostState& state) {
                 int retryAfter = 0;
                 std::string matchedToken;
                 const auto outcome =
-                    attemptDirectTokenAuth(mutex, directCfg, authFailures, peer, pathToken, retryAfter, matchedToken);
+                    attemptDirectTokenAuth(mutex, directCfg, authFailures, state.directCookies, peer, pathToken, retryAfter, matchedToken);
                 if (outcome == DirectAuthResult::RateLimited) {
                     replyAuthError(res, "Too many failed attempts. Try again in a minute.", 429, retryAfter);
                     return http::Server::HandlerResponse::Handled;
@@ -329,7 +377,7 @@ void registerDirectAuth(http::Server& srv, HostState& state) {
         if (r.method == "GET" && !r.path.starts_with("/api/") && r.has_param("token")) {
             int retryAfter = 0;
             std::string matchedToken;
-            const auto outcome = attemptDirectTokenAuth(mutex, directCfg, authFailures, peer,
+            const auto outcome = attemptDirectTokenAuth(mutex, directCfg, authFailures, state.directCookies, peer,
                                                         r.get_param_value("token"), retryAfter, matchedToken);
             if (outcome == DirectAuthResult::RateLimited) {
                 replyAuthError(res, "Too many failed attempts. Try again in a minute.", 429, retryAfter);
@@ -368,7 +416,7 @@ void registerDirectAuth(http::Server& srv, HostState& state) {
             return http::Server::HandlerResponse::Unhandled;
         }
 
-        if (r.path == "/api/direct" || r.path == "/api/settings" || r.path == "/api/peers") {
+        if (r.path == "/api/direct" || r.path == "/api/sharing" || r.path == "/api/settings" || r.path == "/api/peers") {
             replyError(res, "Local access required.", 403);
             return http::Server::HandlerResponse::Handled;
         }
@@ -383,7 +431,7 @@ void registerDirectAuth(http::Server& srv, HostState& state) {
                 std::lock_guard lock(mutex);
                 retryAfter = rateLimitRetryAfterLocked(authFailures, peer, now);
                 if (retryAfter == 0) {
-                    if (!directCfg.token.empty() && constantTimeEqual(cookieVal, directCfg.token)) {
+                    if (isDirectCookieValid(r, state)) {
                         cookieAuth = true;
                     } else {
                         invalidCookie = true;
@@ -416,6 +464,7 @@ void registerDirectAuth(http::Server& srv, HostState& state) {
                 }
             }
         }
+        if (r.path.starts_with("/api/") && !enforceSessionAccess(r, res, true, state)) return http::Server::HandlerResponse::Handled;
         return http::Server::HandlerResponse::Unhandled;
     });
 
@@ -439,7 +488,7 @@ void registerDirectAuth(http::Server& srv, HostState& state) {
         }
         int retryAfter = 0;
         std::string matchedToken;
-        const auto outcome = attemptDirectTokenAuth(mutex, directCfg, authFailures, peer, trim(body.str("token")),
+        const auto outcome = attemptDirectTokenAuth(mutex, directCfg, authFailures, state.directCookies, peer, body.str("token"),
                                                     retryAfter, matchedToken);
         if (outcome == DirectAuthResult::RateLimited) {
             replyAuthError(res, "Too many failed attempts. Try again in a minute.", 429, retryAfter);

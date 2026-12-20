@@ -36,6 +36,7 @@ struct HubState: Equatable {
     let aiCopiedTarget: AICopyTarget?
     let updaterState: AppUpdater.State
     let appVersion: String
+    var viewOnly: Bool = false
 
     var directShareURL: String? {
         guard directEnabled, !directToken.isEmpty else { return nil }
@@ -167,7 +168,7 @@ final class HubViewModel {
     var directCopied = false {
         didSet { if directCopied != oldValue { notifyChange() } }
     }
-    var shareTab: ShareTab = (UserDefaults.standard.string(forKey: "ShareTab") == "direct" ? .direct : .tailscale) {
+    var shareTab: ShareTab = (UserDefaults.standard.string(forKey: "ShareTab") == "tailscale" ? .tailscale : .direct) {
         didSet {
             #if !TAILREMOTE_RELEASE_APP || TAILREMOTE_UI_TEST
             if !UITestHarness.isEnabled(CommandLine.arguments) {
@@ -177,6 +178,7 @@ final class HubViewModel {
             UserDefaults.standard.set(shareTab == .direct ? "direct" : "tailscale", forKey: "ShareTab")
             #endif
             if shareTab != oldValue { notifyChange() }
+            if shareTab == .tailscale && shareTab != oldValue { refreshPeers() }
         }
     }
 
@@ -266,7 +268,7 @@ final class HubViewModel {
             shareTab: shareTab,
             aiCopiedTarget: aiCopiedTarget,
             updaterState: updater.state,
-            appVersion: updater.currentVersion
+            appVersion: updater.currentVersion, viewOnly: host.viewOnly
         )
     }
 
@@ -327,7 +329,7 @@ final class HubViewModel {
         background: Bool = false,
         completion: (@MainActor () -> Void)? = nil
     ) {
-        if background && host.access == nil && directEnabled {
+        if shareTab == .direct {
             completion?()
             return
         }
@@ -481,6 +483,18 @@ final class HubViewModel {
             }
             self?.refreshLocal()
         }
+    }
+
+    var hostViewOnly: Bool { host.viewOnly }
+
+    func setHostViewOnly(_ enabled: Bool) {
+        do { try host.updateSharing(viewOnly: enabled) }
+        catch { directError = error.localizedDescription }
+        notifyChange()
+    }
+
+    func setCustomToken(_ token: String) {
+        host.updateDirect(token: token) { [weak self] _ in self?.refreshLocal() }
     }
 
     func setDirectPort(_ port: UInt16, completion: @escaping @MainActor (String?) -> Void) {

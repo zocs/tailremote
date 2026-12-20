@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <functional>
 #include <mutex>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -46,6 +47,7 @@ using Sink = std::function<bool(const char*, size_t)>;
 using ContentReader = std::function<bool(const Sink&)>;
 struct Response {
     int status = 200;
+    std::shared_ptr<void> accessGuard;
     Fields headers;
     std::string body;
     uint64_t fileSize{};

@@ -18,6 +18,21 @@ using namespace tv;
     } while (0)
 
 int main() {
+    CHECK(isValidCustomDirectToken("Abcdef_-"));
+    CHECK(isValidCustomDirectToken(std::string(64, 'A')));
+    CHECK(!isValidCustomDirectToken(std::string(65, 'A')));
+    CHECK(!isValidCustomDirectToken("1234567"));
+    CHECK(!isValidCustomDirectToken("Abcd efgh"));
+    CHECK(!isValidCustomDirectToken("Abcd/efgh"));
+    CHECK(!isValidCustomDirectToken("Abcdéefgh"));
+    CHECK(directTokenMatches("Abcdef_-", "Abcdef_-"));
+    CHECK(!directTokenMatches("abcdef_-", "Abcdef_-"));
+    CHECK(!directTokenMatches(" Abcdef_- ", "Abcdef_-"));
+    CHECK(directTokenMatches("abc123", "ABC123"));
+    CHECK(!directTokenMatches("abcdefgh", "ABCDEFGH"));
+    const auto cookieA = generateDirectCookie(), cookieB = generateDirectCookie();
+    CHECK(cookieA.size() == 64 && cookieB.size() == 64 && cookieA != cookieB);
+
     // 1. Excluded IPv4 ranges (loopback, link-local, RFC 2544 benchmark/proxy TUN 198.18.0.0/15)
     CHECK(isExcludedDirectIPv4("127.0.0.1"));
     CHECK(isExcludedDirectIPv4("169.254.1.2"));

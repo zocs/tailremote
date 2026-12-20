@@ -243,7 +243,7 @@ static void handle_json_input(tr_session_t *s, const char *data, size_t len) {
     tr_json_free(root);
 }
 
-static void on_rtc_datachannel_message(void *userdata, const uint8_t *data, size_t len) {
+static void handle_rtc_datachannel_message(void *userdata, const uint8_t *data, size_t len) {
     tr_session_t *s = (tr_session_t *)userdata;
     if (!s || !data || len == 0) return;
 
@@ -317,6 +317,19 @@ static void on_rtc_datachannel_message(void *userdata, const uint8_t *data, size
     }
 }
 
+static void on_rtc_datachannel_message(void *userdata, const uint8_t *data, size_t len) {
+    tr_session_t *s = (tr_session_t *)userdata;
+    if (!s || !data || !len || atomic_load(&s->tearing_down)) return;
+    /* Serializing permission with injection prevents a queued packet after downgrade. */
+    pthread_mutex_lock(&s->input_mu);
+    bool harmless = (len == 16 && memcmp(data, "request-keyframe", 16) == 0) ||
+                    (len == 11 && memcmp(data, "video-ready", 11) == 0);
+    if ((!atomic_load(&s->view_only) && !atomic_load(&s->host->view_only) &&
+         (!s->direct || s->auth_expires_ms > tr_host_now_ms())) || harmless)
+        handle_rtc_datachannel_message(userdata, data, len);
+    pthread_mutex_unlock(&s->input_mu);
+}
+
 tailrtc_t *tr_host_create_rtc(tr_session_t *s) {
     tailrtc_config_t rcfg;
     memset(&rcfg, 0, sizeof(rcfg));
@@ -381,5 +394,6 @@ void tr_host_teardown_session_resources(tr_session_t *s) {
     }
     pthread_mutex_unlock(&s->media_mu);
     pthread_mutex_destroy(&s->media_mu);
+    pthread_mutex_destroy(&s->input_mu);
     free(s);
 }

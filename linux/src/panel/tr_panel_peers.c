@@ -313,7 +313,7 @@ static void *peer_probe_worker(void *arg) {
 }
 
 void tr_panel_start_peer_probe_async(tr_wl_panel_t *p) {
-    if (p->cfg.fuzz_steps > 0 || !p->probe_mu_init) return;
+    if (p->cfg.fuzz_steps > 0 || !p->probe_mu_init || p->state.share_tab != TR_TAB_TAILSCALE) return;
     if (p->probe_thread_active) {
         pthread_mutex_lock(&p->probe_mu);
         bool finished = p->probe_done;

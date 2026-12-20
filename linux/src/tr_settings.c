@@ -257,7 +257,7 @@ static tr_jv_t *read_settings_doc(void) {
 
 static void parse_direct_from_doc(const tr_jv_t *root, tr_direct_settings_t *out) {
     memset(out, 0, sizeof(*out));
-    out->enabled = false;
+    out->enabled = true;
     out->port = TR_DIRECT_DEFAULT_PORT;
     if (!root) return;
 
@@ -275,14 +275,14 @@ static void parse_direct_from_doc(const tr_jv_t *root, tr_direct_settings_t *out
 }
 
 static bool parse_share_tab_from_doc(const tr_jv_t *root) {
-    if (!root) return false;
+    if (!root) return true;
     const char *tab = tr_jv_str(tr_jv_get(root, "shareTab"), NULL);
-    return (tab && strcmp(tab, "direct") == 0);
+    return !tab || strcmp(tab, "direct") == 0;
 }
 
 static bool write_settings_state_locked(const char *path,
                                         const tr_direct_settings_t *dn,
-                                        bool share_tab_direct) {
+                                        bool share_tab_direct, bool view_only) {
     tr_jb_t jb;
     tr_jb_init(&jb, 256);
     tr_jb_obj_begin(&jb);
@@ -292,6 +292,7 @@ static bool write_settings_state_locked(const char *path,
     tr_jb_kv_str(&jb, "token", dn->token);
     tr_jb_obj_end(&jb);
     tr_jb_kv_str(&jb, "shareTab", share_tab_direct ? "direct" : "tailscale");
+    tr_jb_kv_bool(&jb, "viewOnly", view_only);
     tr_jb_obj_end(&jb);
 
     size_t len = 0;
@@ -317,8 +318,9 @@ bool tr_settings_save_direct(const tr_direct_settings_t *cfg) {
     if (lock_fd < 0) return false;
     tr_jv_t *root = read_settings_doc();
     bool share_tab_direct = parse_share_tab_from_doc(root);
+    bool view_only = tr_jv_bool(tr_jv_get(root, "viewOnly"), false);
     tr_json_free(root);
-    bool ok = write_settings_state_locked(path, cfg, share_tab_direct);
+    bool ok = write_settings_state_locked(path, cfg, share_tab_direct, view_only);
     tr_settings_lock_release(lock_fd);
     return ok;
 }
@@ -448,8 +450,44 @@ bool tr_settings_save_share_tab_is_direct(bool is_direct) {
     tr_jv_t *root = read_settings_doc();
     tr_direct_settings_t dn;
     parse_direct_from_doc(root, &dn);
+    bool view_only = tr_jv_bool(tr_jv_get(root, "viewOnly"), false);
     tr_json_free(root);
-    bool ok = write_settings_state_locked(path, &dn, is_direct);
+    bool ok = write_settings_state_locked(path, &dn, is_direct, view_only);
+    tr_settings_lock_release(lock_fd);
+    return ok;
+}
+
+
+bool tr_settings_is_valid_custom_token(const char *token) {
+    if (!token) return false;
+    size_t n = strlen(token);
+    if (n < 8 || n > 64) return false;
+    for (size_t i = 0; i < n; ++i) {
+        unsigned char c = (unsigned char)token[i];
+        if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+              (c >= '0' && c <= '9') || c == '_' || c == '-')) return false;
+    }
+    return true;
+}
+
+bool tr_settings_load_view_only(void) {
+    tr_jv_t *root = read_settings_doc();
+    bool value = tr_jv_bool(tr_jv_get(root, "viewOnly"), false);
+    tr_json_free(root);
+    return value;
+}
+
+bool tr_settings_save_view_only(bool value) {
+    char path[PATH_MAX];
+    if (!tr_settings_path(path, sizeof(path))) return false;
+    int lock_fd = tr_settings_lock_acquire(path);
+    if (lock_fd < 0) return false;
+    tr_jv_t *root = read_settings_doc();
+    tr_direct_settings_t dn;
+    parse_direct_from_doc(root, &dn);
+    bool direct = parse_share_tab_from_doc(root);
+    tr_json_free(root);
+    bool ok = write_settings_state_locked(path, &dn, direct, value);
     tr_settings_lock_release(lock_fd);
     return ok;
 }

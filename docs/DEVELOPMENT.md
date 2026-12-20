@@ -78,3 +78,16 @@ On the viewer machine (Chrome + Node.js 22+):
 ```sh
 HEADED=1 node tests/e2e/viewer.mjs "$HOST_URL/display/virtual" --fixture
 ```
+
+
+## Fork development: remote desktop controls
+
+All native compilation and native tests for the remote desktop controls branch run on GitHub Actions. Push feat/remote-desktop-controls to run CI Checks (Web, Linux, macOS) and Build Windows (Unsigned). These workflows produce test artifacts without publishing a release. No local native compilation is required.
+
+The browser Stream panel independently controls transmission resolution, frame rate and an integer bandwidth cap from 1 to 50 Mbps. Automatic or original transmission resolution is separate from Fit/1:1 display scaling. Host hardware and negotiated codec limits determine the actual stream; current measurements appear in the panel. Changes persist across reconnects and display switches.
+
+The host sharing settings provide view-only and an editable 8-64 character access token (ASCII letters, digits, underscores and hyphens). The browser has its own view-only control. Effective permission is the intersection of host and viewer choices: a host that allows only viewing cannot be remotely upgraded. In view-only mode, video/audio and per-session streaming/display selection remain available, while input, clipboard, files, unlock and host display mutations are blocked. Random login cookies are distinct from the reusable access token and are revoked when it changes.
+
+Fresh configurations use LAN/VPN sharing; Tailscale is optional under Network settings. Existing saved choices remain valid. LAN/VPN mode retains its existing HTTP transport model; use your existing encrypted VPN for connections beyond a trusted LAN. USB redirection is outside this fork change.
+
+Test artifacts are unsigned or ad-hoc signed development builds. The Linux artifact includes web assets; start it with --web-dir pointing to the extracted web directory. The macOS ZIP contains the application bundle; Windows artifacts contain the portable/setup packages. A successful Actions build validates compilation and automated tests; real capture, permissions, lock screens and touch behavior still require device testing.

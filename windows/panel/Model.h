@@ -32,7 +32,8 @@ struct Snapshot {
     std::wstring name, networkError, url;
     int displays = 0, connections = 0;
     bool reachable = false, login = false, remoteUnlock = false, writeFailed = false;
-    bool directEnabled = false;
+    bool directEnabled = false, viewOnly = false, tailscaleEnabled = false;
+    std::string directToken;
     int directPort = 7444;
     std::wstring directError;
     std::vector<DirectAddress> directAddresses;
@@ -145,9 +146,12 @@ inline Snapshot fetch(std::optional<bool> setting) {
         auto pid = sess.str("peerId");
         if (!pid.empty()) s.controllingPeerIds.push_back(std::move(pid));
     });
+    s.viewOnly = status.boolean("viewOnly", false);
+    s.tailscaleEnabled = status.boolean("tailscaleEnabled", false);
     s.login = status.boolean("launchAtLogin", false);
     s.remoteUnlock = status.boolean("remoteUnlock", s.remoteUnlock);
     if (auto d = status["direct"]; d.isObject()) {
+        s.directToken = d.str("token");
         s.directEnabled = d.boolean("enabled", false);
         s.directPort = d.i32("port", 7444);
         s.directError = wide(d.str("error"));

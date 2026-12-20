@@ -74,7 +74,7 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
     auto& lastSessionError = state.lastSessionError;
     auto& lastSessionErrorAtMs = state.lastSessionErrorAtMs;
     auto& idleSince = state.idleSince;
-    auto ownerOf = [isDirect](const Req& r) { return isDirect ? directPeerIP(r) : peerIP(r); };
+    auto ownerOf = [isDirect](const Req& r) { return isDirect ? directCookieOwner(r) : peerIP(r); };
     auto control = [&, ownerOf](const Req& r, Res& res){
         std::vector<std::shared_ptr<Session>> kicked;
         bool active = false;
@@ -111,6 +111,7 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
         if (!offerDoc) return replyError(res, "Invalid JSON body", 400);
         auto offer = offerDoc.root();
         if (!offer.isObject()) return replyError(res, "Expected an offer object", 400);
+        if (!offer["viewOnly"].isNull() && !offer["viewOnly"].isBool()) return replyError(res, "Expected viewOnly boolean", 400);
         std::string parseErr;
         int fps = 60, cap = 50000000;
         if (!parseFrameRate(offer["fps"], fps, &parseErr) || !parseBitrateLimit(offer, cap, &parseErr))
@@ -147,10 +148,10 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
             std::lock_guard lock(mutex);
             if (survivingSessions() >= 8) return replyError(res, "Host session limit reached", 429);
             if (isDirect) {
-                if (!directCfg.enabled || !isDirectCookieValid(r, directCfg.token)) {
+                if (!directCfg.enabled || !isDirectCookieValid(r, state)) {
                     return replyError(res, "Authentication required.", 401);
                 }
-                ip = resolveDirectHostIP(r.get_header_value("Host"), owner);
+                ip = resolveDirectHostIP(r.get_header_value("Host"), directPeerIP(r));
                 if (ip.empty()) return replyError(res, "No active IPv4 interface available for Direct Network.", 500);
             } else {
                 ip = net.ip;
@@ -177,10 +178,11 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
             if (survivingSessions() >= 8) {
                 rejectStatus = 429;
                 rejectMsg = "Host session limit reached";
-            } else if (isDirect && (!directCfg.enabled || !isDirectCookieValid(r, directCfg.token))) {
+            } else if (isDirect && (!directCfg.enabled || !isDirectCookieValid(r, state))) {
                 rejectStatus = 401;
                 rejectMsg = "Authentication required.";
             } else {
+                session->setAccess(state.viewOnly, offer.boolean("viewOnly", false));
                 sessions.emplace(key, Active{owner, ip, clientId, isDirect, session});
                 idleSince.reset();
             }
@@ -237,7 +239,7 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
         std::vector<std::shared_ptr<Session>> displaced;
         {
             std::lock_guard lock(mutex);
-            if (isDirect && (!directCfg.enabled || !isDirectCookieValid(r, directCfg.token))) {
+            if (isDirect && (!directCfg.enabled || !isDirectCookieValid(r, state))) {
                 sessions.erase(key);
                 return replyError(res, "Authentication required.", 401);
             }
@@ -262,7 +264,7 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
         }
         auto doc = MutJsonDoc::object();
         doc.root().set("sessionID", key)
-                  .set("sdp", sdp);
+                  .set("sdp", sdp).set("viewOnly", session->viewOnly());
         reply(res, doc);
     });
     auto sessionRoute = [&, ownerOf](const Req& r, Res& res) {
@@ -292,6 +294,15 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
             }
         }
         if (r.method == "DELETE") return replyEmpty(res);
+        if (r.method == "POST" && r.path.ends_with("/access")) {
+            const auto bodyDoc = parseBody(r.body);
+            if (!bodyDoc || !bodyDoc["viewOnly"].isBool()) return replyError(res, "Expected viewOnly boolean", 400);
+            std::lock_guard policyLock(state.sensitiveMutex);
+            std::lock_guard lock(mutex);
+            session->setAccess(state.viewOnly, bodyDoc["viewOnly"].boolean());
+            auto doc = MutJsonDoc::object(); doc.root().set("viewOnly", session->viewOnly());
+            return reply(res, doc);
+        }
         if (r.method == "POST" && r.path.ends_with("/stream")) {
             const auto bodyDoc = parseBody(r.body);
             if (!bodyDoc) return replyError(res, "Invalid JSON body", 400);
@@ -310,6 +321,15 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
                 cap = v;
             }
             if (body["showCursor"].isBool()) showCursor = body.boolean("showCursor");
+            if (body.contains("maxWidth") || body.contains("maxHeight")) {
+                const auto w = body["maxWidth"], h = body["maxHeight"];
+                if (!body.contains("maxWidth") || !body.contains("maxHeight") ||
+                    !((w.isNull() && h.isNull()) || (w.isInt() && h.isInt() &&
+                      w.i64() >= 320 && w.i64() <= 16384 && h.i64() >= 320 && h.i64() <= 16384)))
+                    return replyError(res, "Supply maxWidth/maxHeight together (320-16384), or both null", 400);
+                if (!session->updateResolution(w.isNull() ? 0 : w.i32(), h.isNull() ? 0 : h.i32()))
+                    return replyError(res, "Stream is not ready", 400);
+            }
             if (!session->updateStream(fps, cap, showCursor, &parseErr)) return replyError(res, parseErr, 400);
             return replyEmpty(res);
         }
@@ -341,6 +361,15 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
             auto d = std::find_if(outputs.begin(), outputs.end(), [&](const auto& disp) { return disp.id == displayID; });
             if (d == outputs.end()) return replyError(res, "Display unavailable", 404);
             const Display targetDisplay = *d;
+            if (body.contains("maxWidth") || body.contains("maxHeight")) {
+                const auto w = body["maxWidth"], h = body["maxHeight"];
+                if (!body.contains("maxWidth") || !body.contains("maxHeight") ||
+                    !((w.isNull() && h.isNull()) || (w.isInt() && h.isInt() &&
+                      w.i64() >= 320 && w.i64() <= 16384 && h.i64() >= 320 && h.i64() <= 16384)))
+                    return replyError(res, "Supply maxWidth/maxHeight together (320-16384), or both null", 400);
+                if (!session->updateResolution(w.isNull() ? 0 : w.i32(), h.isNull() ? 0 : h.i32()))
+                    return replyError(res, "Stream is not ready", 400);
+            }
             if (!session->switchDisplay(targetDisplay, fps, cap, showCursor)) {
                 return replyError(res, session->expired() ? "Session closed" : "Could not switch display",
                                   session->expired() ? 404 : 500);
@@ -356,13 +385,13 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
                 return replyError(res, ansErr, 400);
             }
             auto outDoc = MutJsonDoc::object();
-            outDoc.root().set("sdp", sdp);
+            outDoc.root().set("sdp", sdp).set("viewOnly", session->viewOnly());
             return reply(res, outDoc);
         }
         auto& s = *session->stats;
         std::lock_guard lock(s.mutex);
         auto doc = MutJsonDoc::object();
-        doc.root().set("encoderImplementation", s.backend)
+        doc.root().set("viewOnly", session->viewOnly()).set("encoderImplementation", s.backend)
                   .set("powerEfficientEncoder", !s.backend.empty() && s.backend != "h264_mf_software")
                   .set("framesEncoded", s.frames)
                   .set("frameWidth", s.width)
@@ -461,7 +490,9 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
         }
         return replyError(res, "Expected clipboard text, html, or files", 400);
     });
-    srv.Post("/api/files/upload", [&](const Req& r, Res& res, const http::ContentReader& reader){
+    srv.Post("/api/files/upload", [&, isDirect](const Req& r, Res& res, const http::ContentReader& reader){
+        std::unique_lock policyLock(state.sensitiveMutex);
+        if (!enforceSessionAccess(r, res, isDirect, state)) return;
         std::string filename = r.get_header_value("X-Filename");
         if (filename.empty()) filename = "file";
         std::string relativePath = r.get_header_value("X-Relative-Path");
@@ -504,8 +535,13 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
         } folderLeaseGuard{&transfer, upload.folderLeaseKey};
         uint64_t bytes = 0;
         bool writeOk = true;
+        policyLock.unlock();
+        bool denied = false;
         bool ok = reader([&](const char* data, size_t len) {
+            if (!enforceSessionAccess(r, res, isDirect, state)) { denied = true; writeOk = false; return false; }
             http::globalTransferPacer().pace(len, res.stopFlag);
+            std::lock_guard chunkPolicyLock(state.sensitiveMutex);
+            if (!enforceSessionAccess(r, res, isDirect, state)) { denied = true; writeOk = false; return false; }
             if (res.stopFlag && res.stopFlag->load(std::memory_order_relaxed)) {
                 writeOk = false;
                 return false;
@@ -528,7 +564,7 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
             FILE_DISPOSITION_INFO disp{TRUE};
             SetFileInformationByHandle(upload.handle, FileDispositionInfo, &disp, sizeof(disp));
             CloseHandle(upload.handle);
-            replyError(res, "File upload failed", 500);
+            if (!denied) replyError(res, "File upload failed", 500);
             return;
         }
         CloseHandle(upload.handle);
@@ -543,12 +579,21 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
                   .set("size", bytes);
         reply(res, doc);
     });
-    srv.Get("/api/files/download", [&](const Req& r, Res& res){
+    srv.Get("/api/files/download", [&, isDirect](const Req& r, Res& res){
         auto token = r.get_param_value("token");
         auto opened = token.empty() ? std::nullopt : transfer.openDownload(token);
         if (!opened) return replyError(res, "File is no longer available.", 404);
         if (!res.file(opened->handle, "application/octet-stream"))
             return replyError(res, "File is no longer available.", 404);
+        auto fileProvider = res.provider;
+        const Req requestCopy = r;
+        res.provider = [fileProvider, requestCopy, isDirect, &state](const http::Sink& sink) {
+            return fileProvider([&](const char* bytes, size_t size) {
+                std::lock_guard chunkPolicyLock(state.sensitiveMutex);
+                Res permission;
+                return enforceSessionAccess(requestCopy, permission, isDirect, state) && sink(bytes, size);
+            });
+        };
         std::string ascii, encoded;
         for (unsigned char c : opened->name) {
             ascii.push_back((c >= 32 && c < 127 && c != '"' && c != '\\') ? static_cast<char>(c) : '_');
@@ -567,6 +612,7 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
     srv.Get("/api/sessions/{session}/stats", sessionRoute);
     srv.Post("/api/sessions/{session}/audio", sessionRoute);
     srv.Post("/api/sessions/{session}/stream", sessionRoute);
+    srv.Post("/api/sessions/{session}/access", sessionRoute);
     srv.Post("/api/sessions/{session}/display", sessionRoute);
     srv.Delete("/api/sessions/{session}", sessionRoute);
 }

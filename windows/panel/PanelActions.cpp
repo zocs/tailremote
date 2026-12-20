@@ -339,7 +339,7 @@ void sendDirectAction(std::string payload) {
 
 
 void beginDiscovery(bool background) {
-    if (discovering || IsIconic(window))
+    if (!model.tailscaleEnabled || discovering || IsIconic(window))
         return;
     if (background && model.url.empty() && model.directEnabled)
         return;
@@ -495,6 +495,21 @@ void activate(int id) {
         return;
     }
     switch (id) {
+    case CustomToken: { openTextPopover(true); return; }
+    case ConnectURL: { openTextPopover(false); return; }
+    case SharingAccess: {
+        const bool target = !model.viewOnly;
+        HWND owner = window;
+        std::thread([owner, target] {
+            auto conn = tv::http::connectDirect(L"127.0.0.1", apiPort(), 2000, 2000, 2000, 4000);
+            auto doc = tv::MutJsonDoc::object(); doc.root().set("viewOnly", target);
+            std::string err;
+            if (conn) request(conn, L"/api/sharing", doc.dump(), &err); else err = "Host unavailable";
+            auto* ptr = err.empty() ? nullptr : new std::wstring(wide(err));
+            if (!PostMessageW(owner, directDone, 0, (LPARAM)ptr)) delete ptr;
+        }).detach();
+        return;
+    }
     case RemoteUnlock: {
         bool enable = !model.remoteUnlock;
         serviceBusy = true;
@@ -578,6 +593,13 @@ void activate(int id) {
         if (shareTab != next) {
             shareTab = next;
             saveShareTab(shareTab);
+            const bool enableTailscale = shareTab == ShareTab::Tailscale;
+            model.tailscaleEnabled = enableTailscale;
+            std::thread([enableTailscale] {
+                auto conn = tv::http::connectDirect(L"127.0.0.1", apiPort(), 2000, 2000, 2000, 4000);
+                auto doc = tv::MutJsonDoc::object(); doc.root().set("tailscaleEnabled", enableTailscale);
+                if (conn) request(conn, L"/api/settings", doc.dump());
+            }).detach();
             if (portWindow)
                 DestroyWindow(portWindow);
             render();

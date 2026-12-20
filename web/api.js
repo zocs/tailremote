@@ -3,6 +3,13 @@ import { localizeError, localizeUnexpectedResponse } from './i18n.js';
 const CLIENT_ID_KEY = 'tailremote.clientId';
 const CLIENT_ID_RE = /^[a-zA-Z0-9_-]{8,64}$/;
 let cachedClientId = '';
+let sessionProvider = () => null;
+
+export function setApiSessionProvider(provider) { sessionProvider = provider; }
+export function getApiSession() { return sessionProvider?.() || null; }
+export function sessionHeaders(sessionId = getApiSession()?.id) {
+  return sessionId ? { 'X-TailRemote-Session': sessionId } : {};
+}
 
 function generateClientId() {
   const c = globalThis.crypto;
@@ -40,12 +47,15 @@ export function getClientId(storage) {
   return id;
 }
 
-export async function api(path, method = 'GET', body, { signal } = {}) {
+export async function api(path, method = 'GET', body, { signal, sessionId } = {}) {
   if (method === 'GET' && path === '/api/status' && body === undefined && window.__trInitialStatus) {
     const initial = window.__trInitialStatus;
     window.__trInitialStatus = null;
     return initial;
   }
+  const parts = path.split('/');
+  const requestSessionId = sessionId ?? (parts[1] === 'api' && parts[2] === 'sessions' && parts[3]
+    ? decodeURIComponent(parts[3]) : getApiSession()?.id);
   let response;
   if (method === 'GET' && path === '/api/status' && body === undefined && window.__trStatusFetch) {
     const prefetched = window.__trStatusFetch;
@@ -55,7 +65,10 @@ export async function api(path, method = 'GET', body, { signal } = {}) {
     response = await fetch(path, {
       method,
       cache: 'no-store',
-      headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
+      headers: {
+        ...sessionHeaders(requestSessionId),
+        ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+      },
       body: body === undefined ? undefined : JSON.stringify(body),
       signal,
     });

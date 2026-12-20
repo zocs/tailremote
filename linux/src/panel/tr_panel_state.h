@@ -61,7 +61,12 @@ typedef struct {
     tr_share_tab_t share_tab;
     bool direct_enabled;
     uint16_t direct_port;
-    char direct_token[64];
+    char direct_token[65];
+    bool view_only;
+    bool token_editing;
+    char token_buf[65];
+    bool connect_editing;
+    char connect_url[300];
     char direct_addrs[8][64];
     size_t direct_addr_count;
     size_t direct_addr_index;

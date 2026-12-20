@@ -64,6 +64,14 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
     } localKeyCleanup{persistLocalKey, state.localKey, localKeyOverride};
     state.web = std::move(web);
     state.directCfg = test ? DirectConfig{} : loadDirectConfig();
+    if (!test) {
+        auto saved = settings::read();
+        state.viewOnly = saved.boolean("viewOnly", false);
+        // A saved direct configuration represents the previous user's network choice.
+        state.tailscaleEnabled = saved.boolean("tailscaleEnabled", saved["directNetwork"].isObject());
+        if (!saved["tailscaleEnabled"].isBool())
+            settings::update([&](MutJsonVal root) { root.set("tailscaleEnabled", state.tailscaleEnabled); });
+    }
     if (!test && state.directCfg.enabled && state.directCfg.token.empty()) {
         state.directCfg.token = generateDirectToken();
         if (!state.directCfg.token.empty()) saveDirectConfig(state.directCfg);
@@ -96,6 +104,7 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
     auto& idleSince = state.idleSince;
 
     auto refresh = [&] {
+        { std::lock_guard lock(mutex); if (!test && !state.tailscaleEnabled) return; }
         bool wasConnected = false;
         {
             std::lock_guard lock(mutex);
@@ -126,7 +135,7 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
             current.error = res.error;
         }
         std::lock_guard lock(mutex);
-        net = std::move(current);
+        if (state.tailscaleEnabled || test) net = std::move(current);
     };
     state.available = [test, fixtureWindow, testOutput] {
         auto outputs = displays();
@@ -392,12 +401,33 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
         if (!bodyDoc) return replyError(res, "Invalid JSON body", 400);
         auto body = bodyDoc.root();
         std::string saveErr;
+        if (body["tailscaleEnabled"].isBool()) {
+            const bool enabled = body.boolean("tailscaleEnabled");
+            if (!settings::update([&](MutJsonVal root) { root.set("tailscaleEnabled", enabled); }, &saveErr))
+                return replyError(res, saveErr, 500);
+            std::lock_guard lock(mutex); state.tailscaleEnabled = enabled;
+            if (!enabled) net = Tailnet{};
+        }
         if (!saveSettings(body, &saveErr)) {
             return replyError(res, saveErr.empty() ? "Could not save settings" : saveErr, 400);
         }
         auto outDoc = MutJsonDoc::object();
         outDoc.root().set("ok", true);
         reply(res, outDoc);
+    });
+    server.Post("/api/sharing", [&](const Req& r, Res& res) {
+        if (!state.local(r)) return replyError(res, "Local access required", 403);
+        auto doc = parseBody(r.body);
+        if (!doc || !doc["viewOnly"].isBool()) return replyError(res, "Expected viewOnly boolean", 400);
+        const bool viewOnly = doc["viewOnly"].boolean();
+        std::lock_guard policyLock(state.sensitiveMutex);
+        std::lock_guard lock(mutex);
+        std::string saveErr;
+        if (!test && !settings::update([&](MutJsonVal root) { root.set("viewOnly", viewOnly); }, &saveErr))
+            return replyError(res, saveErr, 500);
+        state.viewOnly = viewOnly;
+        for (auto& [id, active] : sessions) active.session->setAccess(viewOnly, active.session->requestedViewOnly());
+        auto out = MutJsonDoc::object(); out.root().set("viewOnly", viewOnly); reply(res, out);
     });
     server.Post("/api/direct", [&](const Req& r, Res& res){
         if (!state.local(r) || (test && !options)) return replyError(res, "Local access required.", 403);
@@ -424,6 +454,12 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
                     return replyError(res, "Direct port must be between 1024 and 65535 (excluding 7443 and 17581).", 400);
                 next.port = static_cast<uint16_t>(p);
             }
+            if (body.contains("token")) {
+                if (!body["token"].isString() || !isValidCustomDirectToken(body.str("token")))
+                    return replyError(res, "Token must contain 8-64 ASCII letters, digits, underscores or hyphens", 400);
+                if (body.boolean("rotateToken", false)) return replyError(res, "Choose token or rotateToken", 400);
+                next.token = body.str("token");
+            }
             if (body.boolean("rotateToken", false) || (next.enabled && next.token.empty())) {
                 std::string tokErr;
                 next.token = generateDirectToken(&tokErr);
@@ -435,6 +471,7 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
             const bool ok = applyDirectConfigLocked(next, !test, &applyErr, &applied);
             if (applied && revokeDirect) {
                 std::lock_guard lock(mutex);
+                state.directCookies.clear();
                 for (auto it = sessions.begin(); it != sessions.end(); ) {
                     if (it->second.direct) {
                         revoked.push_back(std::move(it->second.session));
@@ -548,7 +585,7 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
                         targets.reserve(sessions.size());
                         for (const auto& [k, active] : sessions) targets.push_back(active.session);
                     }
-                    for (const auto& s : targets) s->sendMessage(*event);
+                    for (const auto& s : targets) s->sendClipboardMessage(*event);
                 }
             }
             if (ticks % 100 == 0) expireAuthFailures(state);

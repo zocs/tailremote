@@ -7,7 +7,7 @@ namespace {
 
 std::vector<int> visibleInteractiveIds() {
     std::vector<int> ids{TabTailscale, TabDirect, WinMinBtn, WinCloseBtn, Copy, TsOpenConsole,
-                         TsCopyAiBtn, DirPortPill, DirToggle, DirCopyAiBtn, DirAddrCombo, DirCopyBtn, DirResetBtn};
+                         TsCopyAiBtn, DirPortPill, DirToggle, DirCopyAiBtn, DirAddrCombo, DirCopyBtn, DirResetBtn, CustomToken, ConnectURL, SharingAccess};
     for (int id = FirstPeer; id < int(controls.size()); ++id) ids.push_back(id);
     ids.insert(ids.end(), {FooterVersion, RemoteUnlock, Login});
     std::erase_if(ids, [](int id) { return id < 0 || id >= int(controls.size()) || !controls[id].visible; });
@@ -15,7 +15,7 @@ std::vector<int> visibleInteractiveIds() {
 }
 
 bool isToggleId(int id) {
-    return id == Login || id == RemoteUnlock || id == DirToggle;
+    return id == Login || id == RemoteUnlock || id == DirToggle || id == SharingAccess;
 }
 
 int stablePeerRuntimeId(const std::wstring &dns) {
@@ -38,6 +38,9 @@ std::wstring automationIdFor(int id) {
     case DirToggle:     return L"DirToggle";
     case DirCopyBtn:    return L"DirCopyBtn";
     case DirResetBtn:   return L"DirResetBtn";
+    case CustomToken:   return L"CustomToken";
+    case ConnectURL:    return L"ConnectURL";
+    case SharingAccess: return L"SharingAccess";
     case DirPortPill:   return L"DirPortPill";
     case DirAddrCombo:  return L"DirAddrCombo";
     case FooterVersion: return L"FooterVersion";
@@ -55,11 +58,11 @@ std::wstring automationIdFor(int id) {
 
 std::wstring nameFor(int id) {
     switch (id) {
-    case TabTailscale: return L"Tailscale";
-    case TabDirect:    return L"LAN / VPN";
+    case TabTailscale: return L"Network settings";
+    case TabDirect:    return L"Sharing";
     case WinMinBtn:    return L"Minimize";
     case WinCloseBtn:  return L"Close";
-    case DirToggle:    return T(tv::i18n::Key::DirectCardTitle);
+    case DirToggle:    return model.directEnabled ? L"Stop sharing" : L"Start sharing";
     case DirResetBtn:  return T(tv::i18n::Key::DirectRotateTooltip);
     default: break;
     }
@@ -431,6 +434,7 @@ public:
         int id = resolveId();
         if (id < 0) return UIA_E_ELEMENTNOTAVAILABLE;
         bool on = (id == Login)        ? model.login
+                : (id == SharingAccess) ? model.viewOnly
                 : (id == RemoteUnlock) ? model.remoteUnlock
                                        : model.directEnabled;
         *pRetVal = on ? ToggleState_On : ToggleState_Off;

@@ -156,9 +156,10 @@ void Session::onDataChannelMessageCb(void* ud, const uint8_t* data, size_t len) 
     auto* self = static_cast<Session*>(ud);
     if (!data || len == 0 || self->closed_.load(std::memory_order_acquire)) return;
     self->peerEventCount_.fetch_add(1, std::memory_order_relaxed);
+    std::lock_guard accessLock(self->accessMutex_);
     if (data[0] != '{') {
         if (data[0] >= 0x01 && data[0] <= 0x06) {
-            self->input_.receiveBinary(data, len);
+            if (!self->viewOnly()) self->input_.receiveBinary(data, len);
             return;
         }
         std::string_view msg(reinterpret_cast<const char*>(data), len);
@@ -177,6 +178,7 @@ void Session::onDataChannelMessageCb(void* ud, const uint8_t* data, size_t len) 
         }
         return;
     }
+    if (self->viewOnly()) return;
     std::string_view msg(reinterpret_cast<const char*>(data), len);
     if (msg.find("\"sas\"") != std::string_view::npos) {
         if (auto doc = JsonDoc::parse(msg); doc && doc["type"].str() == "sas") {
@@ -200,6 +202,7 @@ void Session::onDataChannelMessageCb(void* ud, const uint8_t* data, size_t len) 
 }
 
 void Session::startVideoLocked(VideoCodec codec, H264Profile h264Profile, CaptureFitPolicy fitPolicy, bool hdr) {
+    activeCodec_ = codec; activeProfile_ = h264Profile; activeHdr_ = hdr;
     int initialRate = 0;
     {
         std::lock_guard lock(videoMutex_);
@@ -458,10 +461,35 @@ std::string Session::currentDisplayId() const {
     return displayId_;
 }
 
+void Session::setAccess(bool hostViewOnly, bool requestedViewOnly) {
+    std::lock_guard lock(accessMutex_);
+    requestedViewOnly_.store(requestedViewOnly, std::memory_order_release);
+    const bool effective = hostViewOnly || requestedViewOnly;
+    viewOnly_.store(effective, std::memory_order_release);
+    if (effective) input_.release();
+    sendMessage(effective ? R"({"type":"session-access","viewOnly":true})"
+                                      : R"({"type":"session-access","viewOnly":false})");
+}
+bool Session::updateResolution(int maxWidth, int maxHeight) {
+    std::lock_guard lock(negotiation_);
+    if (!rateConfigured_ || closed_.load(std::memory_order_acquire)) return false;
+    if (fitPolicy_.maxWidth == maxWidth && fitPolicy_.maxHeight == maxHeight) return true;
+    fitPolicy_.maxWidth = maxWidth; fitPolicy_.maxHeight = maxHeight;
+    std::unique_ptr<VideoPipeline> previous;
+    { std::lock_guard vlock(videoMutex_); previous = std::move(video_); }
+    previous.reset();
+    startVideoLocked(activeCodec_, activeProfile_, fitPolicy_, activeHdr_);
+    stats->forceKeyFrame.store(true, std::memory_order_release);
+    return true;
+}
 void Session::displayChanged() {
     sendMessage("display-configuration-changed");
 }
 
+void Session::sendClipboardMessage(const std::string& text) {
+    std::lock_guard lock(accessMutex_);
+    if (!viewOnly()) sendMessage(text);
+}
 void Session::sendMessage(const std::string& text) {
     if (!transport_ || !dcOpen_.load(std::memory_order_acquire)) return;
     tailrtc_send_datachannel(transport_, text.data(), text.size());

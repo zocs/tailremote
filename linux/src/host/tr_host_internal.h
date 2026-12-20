@@ -2,6 +2,7 @@
 
 #include "tr_host.h"
 #include "tr_capture_fit.h"
+#include "tr_host_access.h"
 #include "tr_vdisp_state.h"
 #include "tr_update.h"
 #include "tr_audio.h"
@@ -26,7 +27,7 @@
 typedef struct {
     bool active;
     uint64_t id;
-    char owner[64];
+    char owner[65];
     char client_id[65];
     bool invalidated;
     bool replaced;
@@ -41,11 +42,16 @@ typedef struct {
 typedef struct tr_session {
     bool in_use;
     char id[40];
-    char owner[64];
+    char owner[65];
+    char peer_ip[64];
+    uint64_t auth_expires_ms;
     char client_id[65];
     char display_id[64];
     char host_ip[64];
     bool direct;
+    bool requested_view_only;
+    atomic_bool view_only;
+    pthread_mutex_t input_mu;
     int fps;
     uint32_t max_bitrate_bps;
     bool show_cursor;
@@ -89,6 +95,9 @@ struct tr_host {
     char hostname[128];
     const char *device_type;
     char direct_token[65];
+    char auth_cookies[TR_MAX_AUTH_TRACK][65];
+    uint64_t auth_cookie_expires_ms[TR_MAX_AUTH_TRACK];
+    atomic_bool view_only;
     char local_key[65];
     bool local_key_written;
     char url[320];
@@ -111,6 +120,7 @@ struct tr_host {
 
     pthread_mutex_t mu;
     pthread_mutex_t direct_ctrl_mu;
+    pthread_mutex_t access_mu;
     pthread_mutex_t vdisp_mu;
     pthread_mutex_t sleep_inhibit_mu;
     bool stopping;
@@ -152,6 +162,10 @@ bool tr_host_is_local_request(const tr_host_t *host, const tailhttp_req_t *req, 
 tailhttp_server_t *tr_host_start_direct_listener(tr_host_t *host, uint16_t port);
 int tr_host_start_http(tr_host_t *host);
 
+bool tr_host_request_can_control(tr_host_t *host, const tailhttp_req_t *req, bool direct, bool local);
+void tr_host_get_caller_owner(const tr_host_t *host, const tailhttp_req_t *req, bool direct, char *out, size_t cap);
+void tr_host_set_session_access_locked(tr_session_t *s, bool host_view_only);
+
 /* tr_host_status.c */
 void tr_host_write_display_json(tr_jb_t *jb, const tr_display_t *d);
 void tr_host_handle_status(tr_host_t *host, tailhttp_conn_t *conn,
@@ -185,4 +199,4 @@ void tr_host_handle_displays(tr_host_t *host, tailhttp_conn_t *conn, const tailh
 /* tr_host_transfer.c */
 void tr_host_handle_drop_target(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp_req_t *req);
 void tr_host_handle_clipboard(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp_req_t *req);
-void tr_host_handle_upload(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp_req_t *req);
+void tr_host_handle_upload(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp_req_t *req, bool direct, bool local);

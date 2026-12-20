@@ -32,13 +32,17 @@ function linkAbort(parentSignal, timeoutMs = 0) {
 }
 
 export function installClipboard({
-  getCurrent,
+  getCurrent: getSession,
   getHostName,
   showTransferToast,
   hideTransferToast,
   showClipboardSurface,
   restoreStageFocus,
 }) {
+  const getCurrent = () => {
+    const session = getSession();
+    return session?.viewOnly ? null : session;
+  };
   let lastLocalSig = null;
   let remoteOwnsClipboard = false;
   let leftSinceRemoteOwnership = false;
@@ -267,7 +271,7 @@ export function installClipboard({
     });
     try {
       return await Promise.race([
-        api('/api/clipboard', method, body, { signal: controller.signal }),
+        api('/api/clipboard', method, body, { signal: controller.signal, sessionId: getCurrent()?.id }),
         abortPromise,
       ]);
     } catch (err) {

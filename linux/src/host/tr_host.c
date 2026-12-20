@@ -240,7 +240,9 @@ void tr_host_reap_stale_sessions(tr_host_t *host) {
     pthread_mutex_lock(&host->mu);
     for (int i = 0; i < TR_MAX_SESSIONS; ++i) {
         tr_session_t *s = host->sessions[i];
-        if (!s || atomic_load(&s->connected)) continue;
+        if (!s) continue;
+        bool auth_expired = s->direct && s->auth_expires_ms <= now;
+        if (!auth_expired && atomic_load(&s->connected)) continue;
         uint64_t disc = atomic_load(&s->disconnected_ms);
         bool expired = false;
         if (disc > 0) {
@@ -248,7 +250,7 @@ void tr_host_reap_stale_sessions(tr_host_t *host) {
         } else {
             expired = (now >= s->created_ms && (now - s->created_ms) >= TR_SESSION_CONNECT_TIMEOUT_MS);
         }
-        if (expired) {
+        if (expired || auth_expired) {
             host->sessions[i] = NULL;
             atomic_store(&s->tearing_down, true);
             atomic_store(&s->connected, false);
@@ -273,7 +275,7 @@ void tr_host_reap_stale_sessions(tr_host_t *host) {
 }
 
 static bool refresh_tailscale_state(tr_host_t *host, bool force_query) {
-    if (!host || host->cfg.direct_mode) return false;
+    if (!host || host->cfg.direct_mode || tr_settings_load_share_tab_is_direct()) return false;
 
     pthread_mutex_lock(&host->mu);
     bool stopping = host->stopping;
@@ -488,6 +490,7 @@ tr_host_t *tr_host_create(const tr_host_config_t *cfg) {
         snprintf(host->hostname, sizeof(host->hostname), "linux-host");
     }
     host->device_type = detect_device_type();
+    atomic_init(&host->view_only, tr_settings_load_view_only());
 
     host->direct_port = TR_DIRECT_DEFAULT_PORT;
     if (!cfg->direct_mode) {
@@ -510,8 +513,15 @@ tr_host_t *tr_host_create(const tr_host_config_t *cfg) {
         }
     }
 
+    if (!cfg->direct_mode) {
+        tr_direct_settings_t settings = { .enabled = host->direct_want_enabled, .port = host->direct_port };
+        snprintf(settings.token, sizeof(settings.token), "%s", host->direct_token);
+        if (!tr_settings_save_direct(&settings)) { free(host); return NULL; }
+    }
+
     pthread_mutex_init(&host->mu, NULL);
     pthread_mutex_init(&host->direct_ctrl_mu, NULL);
+    pthread_mutex_init(&host->access_mu, NULL);
     pthread_mutex_init(&host->vdisp_mu, NULL);
     pthread_mutex_init(&host->sleep_inhibit_mu, NULL);
     pthread_mutex_init(&host->reaper_mu, NULL);
@@ -570,7 +580,8 @@ int tr_host_start(tr_host_t *host) {
         }
     }
 
-    tr_tailscale_query(&host->ts, host->cfg.https_port);
+    if (!host->cfg.direct_mode && !tr_settings_load_share_tab_is_direct())
+        tr_tailscale_query(&host->ts, host->cfg.https_port);
     if (host->ts.hostname[0]) {
         snprintf(host->hostname, sizeof(host->hostname), "%s", host->ts.hostname);
     }
@@ -708,6 +719,7 @@ void tr_host_destroy(tr_host_t *host) {
     pthread_mutex_destroy(&host->sleep_inhibit_mu);
     pthread_mutex_destroy(&host->vdisp_mu);
     pthread_mutex_destroy(&host->direct_ctrl_mu);
+    pthread_mutex_destroy(&host->access_mu);
     pthread_mutex_destroy(&host->mu);
     free(host);
 }

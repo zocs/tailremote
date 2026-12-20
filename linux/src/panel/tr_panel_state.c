@@ -274,6 +274,7 @@ static bool fetch_local_status_port(uint16_t port, tr_panel_state_t *st) {
     const char *nerr = tr_jv_str(tr_jv_get(root, "networkError"), NULL);
     snprintf(st->network_error, sizeof(st->network_error), "%s", nerr ? nerr : "");
 
+    st->view_only = tr_jv_bool(tr_jv_get(root, "viewOnly"), false);
     st->active_sessions = (int)tr_jv_i64(tr_jv_get(root, "connections"), 0);
     st->incoming_ip_count = 0;
     const tr_jv_t *sessions = tr_jv_get(root, "sessions");
@@ -449,7 +450,7 @@ void tr_panel_refresh_live_state(tr_panel_state_t *st, uint16_t host_port, bool 
 
     if (fuzz_mode) {
         if (st->peer_count == 0) populate_mock_peers(st);
-    } else if (!st->host_running || !st->hostname[0] || !st->url[0]) {
+    } else if (!tr_settings_load_share_tab_is_direct() && (!st->host_running || !st->hostname[0] || !st->url[0])) {
         /* Query live Tailscale status for fallback URL/hostname */
         tr_ts_status_t ts;
         if (tr_tailscale_query(&ts, TR_TS_DEFAULT_HTTPS_PORT) == 0) {
@@ -478,6 +479,7 @@ void tr_panel_merge_live_state(tr_panel_state_t *dst, const tr_panel_state_t *sr
     snprintf(dst->network_error, sizeof(dst->network_error), "%s", src->network_error);
 
     dst->host_running = src->host_running;
+    dst->view_only = src->view_only;
     dst->display_count = src->display_count;
     dst->launch_at_login = src->launch_at_login;
 
