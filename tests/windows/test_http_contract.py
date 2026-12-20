@@ -143,6 +143,19 @@ class HTTPContract(unittest.TestCase):
         p = unused_port(); cfg = self.direct(p)
         self.wait(lambda: self.request(port=p)[0] == 200)
         return p, cfg['token']
+    def session_cookie(self, response, token):
+        self.assertEqual(response[0], 200, response)
+        cookie = response[1]['set-cookie']
+        for flag in ['HttpOnly', 'SameSite=Lax', 'Path=/']:
+            self.assertIn(flag, cookie)
+        pair = cookie.split(';', 1)[0]
+        self.assertRegex(pair, r'^tr_direct=[0-9a-f]{64}$')
+        self.assertNotEqual(pair, 'tr_direct=' + token)
+        return pair
+    def authenticate(self, port, token):
+        response = self.post('/api/auth', json.dumps({'token': token}).encode(),
+                             headers={'Origin': f'http://127.0.0.1:{port}'}, port=port)
+        return self.session_cookie(response, token)
     def upload(self, name, body, chunked=False, **kw):
         h = {'Origin': self.origin, 'X-Filename': name}; h.update(kw.pop('headers', {}))
         if chunked:
@@ -268,20 +281,21 @@ class HTTPContract(unittest.TestCase):
         p, token = self.enable(); origin = f'http://127.0.0.1:{p}'
         r = self.request('/?token='+token+'&other=value', port=p)
         self.assertEqual(r[0], 200); self.assertIn('text/html', r[1]['content-type'])
-        for text in ['tr_direct='+token, 'HttpOnly', 'SameSite=Lax', 'Path=/']: self.assertIn(text,r[1]['set-cookie'])
+        cookie = self.session_cookie(r, token)
         self.assertEqual(self.request('/api/status', port=p)[0],401)
-        r = self.request('/api/status', headers={'Cookie':'other=a; tr_direct='+token,'X-Forwarded-For':'203.0.113.5'},port=p)
+        r = self.request('/api/status', headers={'Cookie':'other=a; '+cookie,'X-Forwarded-For':'203.0.113.5'},port=p)
         self.assertEqual(r[0],200); self.assertFalse(json.loads(r[2])['localSettings'])
-        for path in ['/api/direct','/api/settings','/api/peers']:
+        for path in ['/api/direct','/api/sharing','/api/settings','/api/peers']:
             self.assertEqual(self.request(path,port=p)[0],403)
-            self.assertEqual(self.request(path,headers={'Cookie':'tr_direct='+token},port=p)[0],403)
-        for path in ['/api/direct','/api/settings']:
-            self.assertEqual(self.post(path,b'{}',headers={'Cookie':'tr_direct='+token,'Origin':origin},port=p)[0],403)
+            self.assertEqual(self.request(path,headers={'Cookie':cookie},port=p)[0],403)
+        for path in ['/api/direct','/api/sharing','/api/settings']:
+            self.assertEqual(self.post(path,b'{}',headers={'Cookie':cookie,'Origin':origin},port=p)[0],403)
         self.assertEqual(self.request(headers={'Tailscale-Funnel-Request':'true'},port=p)[0],403)
-        r = self.post('/api/auth',json.dumps({'token':token}).encode(),headers={'Origin':origin},port=p)
-        self.assertEqual(r[0],200); self.assertIn('tr_direct='+token,r[1]['set-cookie'])
+        authenticated_cookie = self.authenticate(p, token)
+        self.assertNotEqual(cookie, authenticated_cookie)
+        self.assertEqual(self.request('/api/status', headers={'Cookie':authenticated_cookie}, port=p)[0],200)
     def test_direct_file_auth_origin(self):
-        p, token = self.enable(); cookie = {'Cookie':'tr_direct='+token}; origin=f'http://127.0.0.1:{p}'
+        p, token = self.enable(); cookie = {'Cookie':self.authenticate(p, token)}; origin=f'http://127.0.0.1:{p}'
         b=payload(32768); (self.files/'文件 café.png').write_bytes(b)
         for path, method in [('/api/files/upload','POST'),('/api/files/download?token=known','GET')]:
             r=self.request(path,method,{'Origin':origin},port=p); self.assertEqual(r[0],401); self.assertTrue(json.loads(r[2])['authRequired'])
@@ -290,11 +304,23 @@ class HTTPContract(unittest.TestCase):
         self.assertEqual((self.files/'direct.bin').read_bytes(),b)
         self.assertEqual(self.request('/api/files/download?token=known',headers=cookie,port=p)[2],b)
     def test_direct_wrong_empty_rotated_cookie(self):
-        p,token=self.enable()
-        for t in ['wrong','']: self.assertEqual(self.request('/api/status',headers={'Cookie':'tr_direct='+t},port=p)[0],401)
+        p,token=self.enable(); old_cookie=self.authenticate(p, token)
+        for t in ['wrong','',token]: self.assertEqual(self.request('/api/status',headers={'Cookie':'tr_direct='+t},port=p)[0],401)
         next_token=self.direct(p,rotateToken=True)['token']; self.assertNotEqual(token,next_token)
-        self.assertEqual(self.request('/api/status',headers={'Cookie':'tr_direct='+token},port=p)[0],401)
-        self.assertEqual(self.request('/api/status',headers={'Cookie':'tr_direct='+next_token},port=p)[0],200)
+        self.assertEqual(self.request('/api/status',headers={'Cookie':old_cookie},port=p)[0],401)
+        self.assertEqual(self.post('/api/auth',json.dumps({'token':token}).encode(),headers={'Origin':f'http://127.0.0.1:{p}'},port=p)[0],401)
+        next_cookie=self.authenticate(p, next_token)
+        self.assertNotEqual(old_cookie, next_cookie)
+        self.assertEqual(self.request('/api/status',headers={'Cookie':next_cookie},port=p)[0],200)
+    def test_direct_custom_token_exact_and_revokes_cookie(self):
+        p,token=self.enable(); old_cookie=self.authenticate(p, token)
+        custom='Case-Sensitive_Token123'
+        cfg=self.direct(p,token=custom); self.assertEqual(cfg['token'],custom)
+        self.assertEqual(self.request('/api/status',headers={'Cookie':old_cookie},port=p)[0],401)
+        self.assertEqual(self.post('/api/auth',json.dumps({'token':custom.lower()}).encode(),headers={'Origin':f'http://127.0.0.1:{p}'},port=p)[0],401)
+        self.assertEqual(self.post('/api/auth',json.dumps({'token':' '+custom+' '}).encode(),headers={'Origin':f'http://127.0.0.1:{p}'},port=p)[0],401)
+        cookie=self.authenticate(p,custom)
+        self.assertEqual(self.request('/api/status',headers={'Cookie':cookie},port=p)[0],200)
     def test_direct_rate_limit_peer_ip(self):
         p,token=self.enable()
         for i in range(6):
@@ -302,17 +328,23 @@ class HTTPContract(unittest.TestCase):
             self.assertEqual(r[0],401 if i<5 else 429); self.assertTrue(json.loads(r[2])['authRequired'])
         self.assertEqual(self.request('/api/status',headers={'Cookie':'tr_direct='+token},port=p)[0],429)
     def test_direct_hot_swap_rollback_disable(self):
-        p,token=self.enable(); q=unused_port(); self.direct(q)
+        p,token=self.enable(); cookie=self.authenticate(p,token); q=unused_port(); self.direct(q)
         self.wait(lambda:self.request(port=q)[0]==200)
         with self.assertRaises(OSError): socket.create_connection(('127.0.0.1',p),timeout=1)
         with socket.socket() as held:
             held.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
             held.bind(('0.0.0.0',0)); held.listen(); occupied=held.getsockname()[1]
             r=self.post('/api/direct',json.dumps({'enabled':True,'port':occupied,'rotateToken':True}).encode()); self.assertEqual(r[0],500)
-            self.assertEqual(self.request('/api/status',headers={'Cookie':'tr_direct='+token},port=q)[0],200)
+            self.assertEqual(self.request('/api/status',headers={'Cookie':cookie},port=q)[0],200)
         self.direct(enabled=False)
         with self.assertRaises(OSError): socket.create_connection(('127.0.0.1',q),timeout=1)
         self.assertEqual(self.request()[0],200)
+        self.direct(q,enabled=True)
+        self.wait(lambda:self.request(port=q)[0]==200)
+        self.assertEqual(self.request('/api/status',headers={'Cookie':cookie},port=q)[0],401)
+        fresh_cookie=self.authenticate(q,token)
+        self.assertNotEqual(cookie,fresh_cookie)
+        self.assertEqual(self.request('/api/status',headers={'Cookie':fresh_cookie},port=q)[0],200)
     def test_api_body_limits(self):
         # /api/settings is forbidden in test mode after body parsing; no settings are written.
         for path,limit,accepted in [('/api/settings',512*1024,403),('/api/clipboard',4*1024*1024,400)]:
@@ -351,10 +383,10 @@ class HTTPContract(unittest.TestCase):
                 c.send(self.header(path, 'POST', headers, b'abc', port) + b'abc' + self.header(port=port))
                 self.assert_rejected(c, status)
     def test_expect_rejection_without_body(self):
-        port, token = self.enable()
+        port, token = self.enable(); cookie = self.authenticate(port, token)
         for path, headers, status in [
             ('/api/files/upload', {}, 401),
-            ('/api/files/upload', {'Cookie':'tr_direct='+token, 'Origin':'http://wrong.test'}, 403),
+            ('/api/files/upload', {'Cookie':cookie, 'Origin':'http://wrong.test'}, 403),
             ('/api/auth', {'Origin':f'http://127.0.0.1:{port}', 'Content-Length':str(512*1024+1)}, 413),
         ]:
             with self.subTest(status=status), Wire(port) as c:
