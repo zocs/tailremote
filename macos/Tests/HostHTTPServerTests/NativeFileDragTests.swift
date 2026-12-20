@@ -612,7 +612,7 @@ final class NativeFileDragTests: XCTestCase {
         hostAccept.transfer.pasteboard = pb
         var draggedURLs: [URL] = []
         var acceptPasteCalled = false
-        hostAccept.pasteAtAction = { _, _, _ in
+        hostAccept.pasteAtAction = { _, _, _, _ in
             acceptPasteCalled = true
             return true
         }
@@ -657,7 +657,7 @@ final class NativeFileDragTests: XCTestCase {
         let hostReject = HostController()
         hostReject.transfer.pasteboard = pb
         var pasteArgs: (Double, Double, CGDirectDisplayID)?
-        hostReject.pasteAtAction = { x, y, displayID in
+        hostReject.pasteAtAction = { x, y, displayID, _ in
             pasteArgs = (x, y, displayID)
             return true
         }
@@ -688,7 +688,7 @@ final class NativeFileDragTests: XCTestCase {
         let hostPending = HostController()
         hostPending.transfer.pasteboard = pb
         var pendingPasteCalled = false
-        hostPending.pasteAtAction = { _, _, _ in
+        hostPending.pasteAtAction = { _, _, _, _ in
             pendingPasteCalled = true
             return true
         }

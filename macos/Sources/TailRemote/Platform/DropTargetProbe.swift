@@ -464,24 +464,28 @@ final class DropTargetProbe {
         postClick: () -> Bool,
         frontmostPID: () -> pid_t?,
         postPasteShortcut: () async -> Bool,
+        permitted: () -> Bool = { true },
         timeoutSeconds: TimeInterval = 0.20,
         initialSettleMs: Int = 50,
         pollIntervalMs: Int = 15
     ) async -> Bool {
-        guard let targetPID else { return false }
+        guard let targetPID, !Task.isCancelled, permitted() else { return false }
         guard postClick() else { return false }
+        guard !Task.isCancelled, permitted() else { return false }
         if frontmostPID() != targetPID {
             activate(targetPID)
         }
 
         let deadline = CFAbsoluteTimeGetCurrent() + timeoutSeconds
         if initialSettleMs > 0 {
-            try? await Task.sleep(for: .milliseconds(initialSettleMs))
+            do { try await Task.sleep(for: .milliseconds(initialSettleMs)) } catch { return false }
+            guard !Task.isCancelled, permitted() else { return false }
         }
         while frontmostPID() != targetPID, CFAbsoluteTimeGetCurrent() < deadline {
-            try? await Task.sleep(for: .milliseconds(pollIntervalMs))
+            do { try await Task.sleep(for: .milliseconds(pollIntervalMs)) } catch { return false }
+            guard !Task.isCancelled, permitted() else { return false }
         }
-        guard frontmostPID() == targetPID else {
+        guard !Task.isCancelled, permitted(), frontmostPID() == targetPID else {
             return false
         }
         return await postPasteShortcut()
@@ -490,6 +494,7 @@ final class DropTargetProbe {
     static func postCommandVPasteEvents(
         makeKeyEvent: (CGKeyCode, Bool) -> CGEvent?,
         post: (CGEvent) -> Void,
+        permitted: () -> Bool = { true },
         keyHoldMs: Int = 8
     ) async -> Bool {
         let cmdKey = CGKeyCode(kVK_Command)
@@ -507,32 +512,41 @@ final class DropTargetProbe {
         cmdUp.type = .flagsChanged
         cmdUp.flags = []
 
-        post(cmdDown)
-        post(keyDown)
-        if keyHoldMs > 0 {
-            try? await Task.sleep(for: .milliseconds(keyHoldMs))
+        guard !Task.isCancelled, permitted() else { return false }
+        var keyPosted = false
+        defer {
+            if keyPosted { post(keyUp) }
+            post(cmdUp)
         }
-        post(keyUp)
-        post(cmdUp)
-        return true
+        post(cmdDown)
+        guard !Task.isCancelled, permitted() else { return false }
+        post(keyDown)
+        keyPosted = true
+        if keyHoldMs > 0 {
+            do { try await Task.sleep(for: .milliseconds(keyHoldMs)) } catch { return false }
+        }
+        return !Task.isCancelled && permitted()
     }
 
     /// Clicks at `(normX, normY)` to focus the target app window and sends `⌘V`.
     /// Returns `true` if events were posted, `false` if permission is unavailable or target activation fails.
-    func pasteAt(normX: Double, normY: Double, displayID: CGDirectDisplayID) async -> Bool {
-        guard CGPreflightPostEventAccess() else { return false }
+    func pasteAt(normX: Double, normY: Double, displayID: CGDirectDisplayID, permitted: () -> Bool = { true }) async -> Bool {
+        guard !Task.isCancelled, permitted(), CGPreflightPostEventAccess() else { return false }
         let point = Self.screenPoint(normX: normX, normY: normY, displayID: displayID)
         let targetPID = await Task.detached(priority: .userInitiated) {
             Self.targetPIDAt(point: point)
         }.value
+        guard !Task.isCancelled, permitted() else { return false }
 
         let source = CGEventSource(stateID: .privateState) ?? CGEventSource(stateID: .hidSystemState)
         return await Self.performPasteWithActivationCheck(
             targetPID: targetPID,
             activate: { pid in
+                guard !Task.isCancelled, permitted() else { return }
                 NSRunningApplication(processIdentifier: pid)?.activate()
             },
             postClick: {
+                guard !Task.isCancelled, permitted() else { return false }
                 guard let move = CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left),
                       let down = CGEvent(mouseEventSource: source, mouseType: .leftMouseDown, mouseCursorPosition: point, mouseButton: .left),
                       let up = CGEvent(mouseEventSource: source, mouseType: .leftMouseUp, mouseCursorPosition: point, mouseButton: .left) else {
@@ -553,9 +567,9 @@ final class DropTargetProbe {
                     },
                     post: { event in
                         event.post(tap: .cghidEventTap)
-                    }
+                    }, permitted: permitted
                 )
-            }
+            }, permitted: permitted
         )
     }
 }

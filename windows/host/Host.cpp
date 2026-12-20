@@ -66,9 +66,9 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
     state.directCfg = test ? DirectConfig{} : loadDirectConfig();
     if (!test) {
         auto saved = settings::read();
-        state.viewOnly = saved.boolean("viewOnly", false);
+        state.viewOnly = saved.root().boolean("viewOnly", false);
         // A saved direct configuration represents the previous user's network choice.
-        state.tailscaleEnabled = saved.boolean("tailscaleEnabled", saved["directNetwork"].isObject());
+        state.tailscaleEnabled = saved.root().boolean("tailscaleEnabled", saved["directNetwork"].isObject());
         if (!saved["tailscaleEnabled"].isBool())
             settings::update([&](MutJsonVal root) { root.set("tailscaleEnabled", state.tailscaleEnabled); });
     }

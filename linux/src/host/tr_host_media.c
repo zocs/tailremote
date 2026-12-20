@@ -187,6 +187,12 @@ static void on_rtc_datachannel_open(void *userdata, const char *label) {
     if (strcmp(label, "input") == 0) {
         const char *msg = "{\"type\":\"cursor-embedded\",\"embedded\":false}";
         tailrtc_send_datachannel(s->rtc, msg, strlen(msg));
+        bool host_view_only = atomic_load(&s->host->view_only);
+        char access[96];
+        snprintf(access, sizeof(access), "{\"type\":\"session-access\",\"viewOnly\":%s,\"hostViewOnly\":%s}",
+                 (host_view_only || atomic_load(&s->view_only)) ? "true" : "false",
+                 host_view_only ? "true" : "false");
+        tailrtc_send_datachannel(s->rtc, access, strlen(access));
     }
 }
 

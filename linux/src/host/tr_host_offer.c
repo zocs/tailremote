@@ -416,6 +416,7 @@ void tr_host_handle_offer(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp
     }
 
     bool effective_view_only = false;
+    bool host_view_only = false;
     char sid_copy[40];
     snprintf(sid_copy, sizeof(sid_copy), "%s", s->id);
 
@@ -456,6 +457,7 @@ void tr_host_handle_offer(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp
                 host->sessions[i] = s;
                 tr_vdisp_on_session_attached(&host->vdisp, s->display_id);
                 effective_view_only = atomic_load(&s->view_only);
+                host_view_only = host->view_only;
                 published = true;
                 tr_host_refresh_idle_inhibit_locked(host);
                 break;
@@ -498,6 +500,7 @@ void tr_host_handle_offer(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp
     tr_jb_kv_str(&jb, "sessionID", sid_copy);
     tr_jb_kv_str(&jb, "sdp", answer_sdp);
     tr_jb_kv_bool(&jb, "viewOnly", effective_view_only);
+    tr_jb_kv_bool(&jb, "hostViewOnly", host_view_only);
     tr_jb_obj_end(&jb);
     size_t jlen = 0;
     char *json = tr_jb_take(&jb, &jlen);

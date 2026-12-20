@@ -464,11 +464,13 @@ std::string Session::currentDisplayId() const {
 void Session::setAccess(bool hostViewOnly, bool requestedViewOnly) {
     std::lock_guard lock(accessMutex_);
     requestedViewOnly_.store(requestedViewOnly, std::memory_order_release);
+    hostViewOnly_.store(hostViewOnly, std::memory_order_release);
     const bool effective = hostViewOnly || requestedViewOnly;
     viewOnly_.store(effective, std::memory_order_release);
     if (effective) input_.release();
-    sendMessage(effective ? R"({"type":"session-access","viewOnly":true})"
-                                      : R"({"type":"session-access","viewOnly":false})");
+    auto message = MutJsonDoc::object();
+    message.root().set("type", "session-access").set("viewOnly", effective).set("hostViewOnly", hostViewOnly);
+    sendMessage(message.dump());
 }
 bool Session::updateResolution(int maxWidth, int maxHeight) {
     std::lock_guard lock(negotiation_);

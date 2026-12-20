@@ -459,7 +459,6 @@ final class MediaCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         let gamutChanged = wideGamut != prevWideGamut
         self.displayID = newDisplayID
         self.nativePixelSize = (pixelWidth, pixelHeight)
-        if captureSize.changed { self.maxSize = captureSize.size }
         if let fps {
             self.fps = fps
             config.minimumFrameInterval = Self.minimumFrameInterval(for: fps)

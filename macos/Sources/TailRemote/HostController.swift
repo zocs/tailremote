@@ -22,9 +22,9 @@ final class HostController {
     init(displays: PlatformDisplays? = nil) {
         self.displays = displays ?? PlatformDisplays()
     }
-    lazy var pasteAtAction: @MainActor (_ normX: Double, _ normY: Double, _ displayID: CGDirectDisplayID) async -> Bool = { [weak self] normX, normY, displayID in
+    lazy var pasteAtAction: @MainActor (_ normX: Double, _ normY: Double, _ displayID: CGDirectDisplayID, _ permitted: () -> Bool) async -> Bool = { [weak self] normX, normY, displayID, permitted in
         guard let self else { return false }
-        return await self.dropProbe.pasteAt(normX: normX, normY: normY, displayID: displayID)
+        return await self.dropProbe.pasteAt(normX: normX, normY: normY, displayID: displayID, permitted: permitted)
     }
     private var deviceName: String { Host.current().localizedName ?? "Mac" }
     var access: TSAccess?
@@ -276,7 +276,7 @@ final class HostController {
 
     private func authorizeSensitiveRequest(_ req: HostRequest) throws {
         guard !req.local else { return }
-        let sensitive = req.path == "/api/clipboard" || req.path == "/api/drop-target" || req.path.hasPrefix("/api/files/") || req.path == "/api/wake" || req.path == "/api/update/install" || req.path == "/api/displays" || req.path.hasPrefix("/api/displays/")
+        let sensitive = (req.method == "POST" && req.path == "/api/control-state") || req.path == "/api/clipboard" || req.path == "/api/drop-target" || req.path.hasPrefix("/api/files/") || req.path == "/api/wake" || req.path == "/api/update/install" || req.path == "/api/displays" || req.path.hasPrefix("/api/displays/")
         guard sensitive else { return }
         if let id = req.sessionID {
             guard media.sessionAccess(sessionID: id, callerIP: Self.normalizeClientIP(req.clientIP), direct: req.direct, authSession: req.authSession) == .allowed else {
@@ -505,7 +505,7 @@ final class HostController {
                 requestedViewOnly: parsed.viewOnly, ownerAuthSession: req.authSession,
                 switchDirection: parsed.switchDirection && !viewOnly && !parsed.viewOnly, clientID: parsed.clientID, trace: parsed.trace
             )
-            return ["sessionID": result.sessionID, "sdp": result.sdp, "viewOnly": media.effectiveViewOnly(sessionID: result.sessionID) ?? true]
+            return ["sessionID": result.sessionID, "sdp": result.sdp, "viewOnly": media.effectiveViewOnly(sessionID: result.sessionID) ?? true, "hostViewOnly": viewOnly]
         } catch {
             media.lastSessionError = error.localizedDescription
             throw error
@@ -526,7 +526,7 @@ final class HostController {
         if action == "access" {
             guard let requested = JSONObject.bool(body, "viewOnly") else { throw PlatformError("Supply viewOnly.", status: 400) }
             guard let effective = media.setRequestedViewOnly(sessionID: sessionID, viewOnly: requested) else { throw PlatformError("Session closed.", status: 404) }
-            return ["viewOnly": effective]
+            return ["viewOnly": effective, "hostViewOnly": viewOnly]
         }
         if action == "audio" {
             guard let sdp = body["sdp"] as? String else {
@@ -626,7 +626,10 @@ final class HostController {
                     guard let self, self.inputAccessGeneration == generation, !Task.isCancelled,
                           (try? self.authorizeSensitiveRequest(req)) != nil else { return false }
                     self.transfer.writeClipboardFiles(resolved)
-                    return await self.pasteAtAction(normX, normY, displayID)
+                    return await self.pasteAtAction(normX, normY, displayID) { [weak self] in
+                        guard let self else { return false }
+                        return !Task.isCancelled && self.inputAccessGeneration == generation && (try? self.authorizeSensitiveRequest(req)) != nil
+                    }
                 }
             }
             let operationID = UUID()
@@ -663,9 +666,15 @@ final class HostController {
             throw PlatformError("Supply width, height and hiDPI.", status: 400)
         }
         _ = try PlatformDisplays.validatedVirtualLogicalSize(width: width, height: height, hiDPI: hiDPI)
-        try await runDisplayMutation {
+        let generation = inputAccessGeneration
+        let permission = { [self] in
+            if !req.local && generation != inputAccessGeneration { throw ViewOnlyDenied() }
+            try Task.checkCancellation()
             try authorizeSensitiveRequest(req)
-            try await displays.setVirtual(width: width, height: height, hiDPI: hiDPI)
+        }
+        try await runDisplayMutation {
+            try permission()
+            try await displays.setVirtual(width: width, height: height, hiDPI: hiDPI, permission: permission)
         }
         displayError = nil
         guard let id = displays.resolve("virtual"), let row = displays.row(id) else {
@@ -680,8 +689,14 @@ final class HostController {
         guard displays.list().contains(where: { $0["isVirtual"] as? Bool == true && $0["id"] as? String == id }) else {
             throw PlatformError("Virtual display not found.", status: 404)
         }
-        try await runDisplayMutation {
+        let generation = inputAccessGeneration
+        let permission = { [self] in
+            if !req.local && generation != inputAccessGeneration { throw ViewOnlyDenied() }
+            try Task.checkCancellation()
             try authorizeSensitiveRequest(req)
+        }
+        try await runDisplayMutation {
+            try permission()
             try displays.removeVirtual()
         }
         return [:] as [String: String]
@@ -711,12 +726,18 @@ final class HostController {
         } else {
             throw PlatformError("Supply width, height and hiDPI, or request restore.", status: 400)
         }
-        try await runDisplayMutation {
+        let generation = inputAccessGeneration
+        let permission = { [self] in
+            if !req.local && generation != inputAccessGeneration { throw ViewOnlyDenied() }
+            try Task.checkCancellation()
             try authorizeSensitiveRequest(req)
+        }
+        try await runDisplayMutation {
+            try permission()
             if let target {
-                try await displays.match(id, width: target.width, height: target.height, hiDPI: target.hiDPI)
+                try await displays.match(id, width: target.width, height: target.height, hiDPI: target.hiDPI, permission: permission)
             } else {
-                try await displays.restoreMode(id)
+                try await displays.restoreMode(id, permission: permission)
             }
         }
         await media.refreshDisplayGeometry(displayID: id)

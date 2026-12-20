@@ -1,5 +1,7 @@
 #include "tr_panel_peer_actions.h"
 #include "host/tr_update.h"
+#include "tr_panel_text.h"
+#include "tr_proc.h"
 #include "util/tr_hypr.h"
 enum {
     TR_CLIP_OP_NONE = 0,
@@ -253,6 +255,71 @@ void tr_panel_relayout(tr_wl_panel_t *p) {
     double max_sc = tr_panel_max_peers_scroll(&p->layout, p->state.peer_count);
     if (p->scroll_y > max_sc) p->scroll_y = max_sc;
     p->dirty = true;
+}
+
+static void *panel_paste_worker(void *argument) {
+    tr_wl_panel_t *p = (tr_wl_panel_t *)argument;
+    const char *argv[] = { "wl-paste", "--no-newline", "--type", "text", NULL };
+    char *text = NULL;
+    size_t length = 0;
+    int status = -1;
+    int result = tr_proc_capture_cancellable(argv, 1000, sizeof(p->paste_text) - 1, false,
+        &p->paste_stop, &text, &length, &status);
+    p->paste_ok = result == 0 && status == 0 && text && length < sizeof(p->paste_text);
+    if (p->paste_ok) {
+        memcpy(p->paste_text, text, length);
+        p->paste_length = length;
+    }
+    free(text);
+    atomic_store(&p->paste_done, true);
+    if (p->wake_evfd >= 0) {
+        uint64_t one = 1;
+        ssize_t written = write(p->wake_evfd, &one, sizeof(one));
+        (void)written;
+    }
+    return NULL;
+}
+
+void tr_panel_start_paste(tr_wl_panel_t *p, bool token) {
+    if (p->paste_thread_active) return;
+    p->paste_token = token;
+    p->paste_generation = p->edit_generation;
+    p->paste_length = 0;
+    p->paste_ok = false;
+    atomic_store(&p->paste_done, false);
+    atomic_store(&p->paste_stop, false);
+    if (pthread_create(&p->paste_thread, NULL, panel_paste_worker, p) != 0) {
+        tr_panel_show_toast(p, "Could not read clipboard", 1800);
+        return;
+    }
+    p->paste_thread_active = true;
+}
+
+void tr_panel_poll_paste(tr_wl_panel_t *p) {
+    if (!p->paste_thread_active || !atomic_load(&p->paste_done)) return;
+    pthread_join(p->paste_thread, NULL);
+    p->paste_thread_active = false;
+    bool editing = p->paste_token ? p->state.token_editing : p->state.connect_editing;
+    if (!editing || p->paste_generation != p->edit_generation) return;
+    if (!p->paste_ok) {
+        tr_panel_show_toast(p, "Clipboard unavailable or text too long", 2200);
+        return;
+    }
+    char *buffer = p->paste_token ? p->state.token_buf : p->state.connect_url;
+    size_t capacity = p->paste_token ? sizeof(p->state.token_buf) : sizeof(p->state.connect_url);
+    tr_panel_paste_result_t result = tr_panel_append_paste(buffer, capacity, p->paste_text,
+                                                        p->paste_length, p->paste_token);
+    if (result == TR_PANEL_PASTE_TOO_LONG) tr_panel_show_toast(p, "Clipboard text exceeds field limit", 2200);
+    else if (result == TR_PANEL_PASTE_INVALID) tr_panel_show_toast(p,
+        p->paste_token ? "Token accepts letters, digits, _ and -" : "URL must contain printable ASCII without spaces", 2400);
+    else if (result == TR_PANEL_PASTE_OK) { ++p->edit_generation; p->dirty = true; }
+}
+
+void tr_panel_cleanup_paste(tr_wl_panel_t *p) {
+    if (!p->paste_thread_active) return;
+    atomic_store(&p->paste_stop, true);
+    pthread_join(p->paste_thread, NULL);
+    p->paste_thread_active = false;
 }
 
 void tr_panel_action_commit_token_edit(tr_wl_panel_t *p) {
@@ -511,6 +578,7 @@ static void action_peer_copy_url(tr_wl_panel_t *p, int idx) {
 }
 
 void tr_panel_handle_click(tr_wl_panel_t *p, tr_hit_t hit) {
+    ++p->edit_generation;
     if (p->state.port_editing && hit.kind != TR_HIT_DIRECT_PORT) {
         p->state.port_editing = false;
         p->state.port_err = false;

@@ -3,6 +3,23 @@ import XCTest
 
 final class PlatformDisplaysTests: XCTestCase {
     @MainActor
+    func testVirtualDisplayRevocationAfterAwaitDoesNotPersistRequestedMode() async throws {
+        let (displays, _, settingsURL, dir) = try makeTempDisplays()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        var allowed = true
+        displays.applyVirtualHook = { _, _, _ in
+            await Task.yield()
+            allowed = false
+        }
+        do {
+            try await displays.setVirtual(width: 1280, height: 720, hiDPI: false, permission: {
+                if !allowed { throw PlatformError("Permission revoked.", status: 403) }
+            })
+            XCTFail("A revoked request must fail after asynchronous display publication")
+        } catch let error as PlatformError { XCTAssertEqual(error.status, 403) }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: settingsURL.path))
+    }
+    @MainActor
     func testNormalizedVirtualLogicalSizeScalesPhoneRequestsToDesktopFloor() {
         let portraitAndroid = PlatformDisplays.normalizedVirtualLogicalSize(width: 420, height: 933, hiDPI: true)
         XCTAssertEqual(portraitAndroid?.width, 640)

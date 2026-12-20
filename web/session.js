@@ -327,6 +327,7 @@ export function initSession({
         id: null,
         viewOnly: Boolean(host.viewOnly || prefs.viewOnly),
         hostViewOnly: Boolean(host.viewOnly),
+        requestedViewOnly: Boolean(prefs.viewOnly),
       };
       const sendInput = session.sendInput;
       session.sendInput = (event) => session.viewOnly ? false : sendInput(event);
@@ -339,12 +340,19 @@ export function initSession({
         });
       };
       session.setViewOnly = async (value) => {
+        session.requestedViewOnly = Boolean(value);
         if (value) session.applyAccess(true);
         if (!session.id) return;
-        const result = await api('/api/sessions/' + encodeURIComponent(session.id) + '/access', 'POST', { viewOnly: value });
-        if (current !== session) return;
-        session.hostViewOnly = Boolean(result.viewOnly && !value);
-        session.applyAccess(Boolean(result.viewOnly || getPrefs()?.viewOnly));
+        const update = (session.accessUpdates || Promise.resolve()).catch(() => {}).then(async () => {
+          if (current !== session) return;
+          const result = await api('/api/sessions/' + encodeURIComponent(session.id) + '/access', 'POST', { viewOnly: value });
+          if (current !== session) return;
+          session.hostViewOnly = typeof result.hostViewOnly === 'boolean'
+            ? result.hostViewOnly : Boolean(result.viewOnly && !value);
+          session.applyAccess(Boolean(result.viewOnly || session.requestedViewOnly));
+        });
+        session.accessUpdates = update;
+        return update;
       };
       current = session;
       ov()?.startSlowConnectDiag(session);
@@ -370,7 +378,8 @@ export function initSession({
           try {
             const msg = JSON.parse(data);
             if (msg?.type === 'session-access' && typeof msg.viewOnly === 'boolean') {
-              session.hostViewOnly = Boolean(msg.viewOnly && !getPrefs()?.viewOnly);
+              session.hostViewOnly = typeof msg.hostViewOnly === 'boolean'
+                ? msg.hostViewOnly : Boolean(msg.viewOnly && !session.requestedViewOnly);
               session.applyAccess(Boolean(msg.viewOnly || getPrefs()?.viewOnly));
               return;
             }
@@ -628,7 +637,7 @@ export function initSession({
         audio: prefs.audio,
         showCursor: false,
         clientId: getClientId(),
-        viewOnly: Boolean(prefs.viewOnly),
+        viewOnly: session.requestedViewOnly,
       };
       request.maxBitrateMbps = prefs.maxBitrateMbps ?? (prefs.dataSaver ? 3 : null);
       if (prefs.codec !== 'auto') request.codec = prefs.codec;
@@ -650,8 +659,13 @@ export function initSession({
         retire(session);
         return;
       }
-      session.hostViewOnly = Boolean(answer.viewOnly && !prefs.viewOnly);
-      session.applyAccess(Boolean(answer.viewOnly || prefs.viewOnly || host.viewOnly));
+      session.hostViewOnly = typeof answer.hostViewOnly === 'boolean'
+        ? answer.hostViewOnly : Boolean(answer.viewOnly && !request.viewOnly);
+      session.applyAccess(Boolean(answer.viewOnly || session.requestedViewOnly || session.hostViewOnly));
+      if (session.requestedViewOnly !== request.viewOnly) {
+        await session.setViewOnly(session.requestedViewOnly);
+        if (generation !== version) return;
+      }
       await pc.setRemoteDescription({ type: 'answer', sdp: answer.sdp });
       if (generation !== version) return;
       $('sound').disabled = false;

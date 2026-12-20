@@ -73,7 +73,7 @@ final class SessionOwnershipTests: XCTestCase {
         let peer = "203.0.113.5"
         let id = try await createDirectSession(host: host, token: token, displayID: displayID, clientIP: peer, viewOnly: true, authSession: "cookie-a")
         for header in [nil, id] as [String?] {
-            for (method, path) in [("GET", "/api/clipboard"), ("POST", "/api/clipboard"), ("POST", "/api/files/upload"), ("GET", "/api/files/download"), ("POST", "/api/displays"), ("POST", "/api/wake"), ("POST", "/api/update/install"), ("GET", "/api/drop-target")] {
+            for (method, path) in [("GET", "/api/clipboard"), ("POST", "/api/clipboard"), ("POST", "/api/files/upload"), ("GET", "/api/files/download"), ("POST", "/api/displays"), ("POST", "/api/wake"), ("POST", "/api/update/install"), ("POST", "/api/control-state"), ("GET", "/api/drop-target")] {
                 let response = await host.handle(HostRequest(method: method, path: path, body: Data("{}".utf8), local: false, direct: true, directToken: token, clientIP: peer, hostHeader: "192.168.1.10:7444", sessionID: header, authSession: "cookie-a"))
                 XCTAssertEqual(response.status, 403, path)
                 XCTAssertEqual(try parseJSON(response.body)["code"] as? String, "view-only", path)

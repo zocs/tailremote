@@ -264,7 +264,7 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
         }
         auto doc = MutJsonDoc::object();
         doc.root().set("sessionID", key)
-                  .set("sdp", sdp).set("viewOnly", session->viewOnly());
+                  .set("sdp", sdp).set("viewOnly", session->viewOnly()).set("hostViewOnly", session->hostViewOnly());
         reply(res, doc);
     });
     auto sessionRoute = [&, ownerOf](const Req& r, Res& res) {
@@ -300,7 +300,7 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
             std::lock_guard policyLock(state.sensitiveMutex);
             std::lock_guard lock(mutex);
             session->setAccess(state.viewOnly, bodyDoc["viewOnly"].boolean());
-            auto doc = MutJsonDoc::object(); doc.root().set("viewOnly", session->viewOnly());
+            auto doc = MutJsonDoc::object(); doc.root().set("viewOnly", session->viewOnly()).set("hostViewOnly", session->hostViewOnly());
             return reply(res, doc);
         }
         if (r.method == "POST" && r.path.ends_with("/stream")) {

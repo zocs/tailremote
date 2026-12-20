@@ -347,6 +347,8 @@ int tr_panel_run(const tr_panel_config_t *cfg) {
     p.height = TR_PANEL_DEFAULT_H;
     p.scale = 1;
     tr_xkb_init(&p.keyboard_xkb);
+    atomic_init(&p.paste_done, false);
+    atomic_init(&p.paste_stop, false);
     p.running = true;
     p.inotify_fd = -1;
     p.wake_evfd = -1;
@@ -546,6 +548,7 @@ int tr_panel_run(const tr_panel_config_t *cfg) {
         tr_panel_poll_pending_clips(&p, now, &any_clip_pending);
         tr_panel_poll_wake_result(&p, now);
         tr_panel_poll_update_result(&p);
+        tr_panel_poll_paste(&p);
 
         /* Harvest async peer probe results & kick periodic discovery */
         tr_panel_poll_peer_probe_result(&p);
@@ -651,6 +654,7 @@ int tr_panel_run(const tr_panel_config_t *cfg) {
     }
 
 cleanup:
+    tr_panel_cleanup_paste(&p);
     tr_xkb_destroy(&p.keyboard_xkb);
     tr_panel_cleanup_pending_clips(&p);
     tr_panel_cleanup_refresh(&p);

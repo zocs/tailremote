@@ -43,9 +43,9 @@ void tr_host_set_session_access_locked(tr_session_t *s, bool host_view_only) {
     }
     pthread_mutex_unlock(&s->input_mu);
     if (s->rtc) {
-        const char *message = effective
-            ? "{\"type\":\"session-access\",\"viewOnly\":true}"
-            : "{\"type\":\"session-access\",\"viewOnly\":false}";
+        char message[96];
+        snprintf(message, sizeof(message), "{\"type\":\"session-access\",\"viewOnly\":%s,\"hostViewOnly\":%s}",
+                 effective ? "true" : "false", host_view_only ? "true" : "false");
         tailrtc_send_datachannel(s->rtc, message, strlen(message));
     }
 }
@@ -154,10 +154,13 @@ void tr_host_handle_session_routes(tr_host_t *host, tailhttp_conn_t *conn,
         s->requested_view_only = tr_jv_bool(value, false);
         tr_host_set_session_access_locked(s, host->view_only);
         bool effective = atomic_load(&s->view_only);
+        bool host_view_only = host->view_only;
         pthread_mutex_unlock(&host->mu);
         pthread_mutex_unlock(&host->access_mu);
         tr_json_free(body);
-        const char *response = effective ? "{\"viewOnly\":true}" : "{\"viewOnly\":false}";
+        char response[64];
+        snprintf(response, sizeof(response), "{\"viewOnly\":%s,\"hostViewOnly\":%s}",
+                 effective ? "true" : "false", host_view_only ? "true" : "false");
         tailhttp_send_json(conn, 200, response, strlen(response), NULL);
         return;
     }

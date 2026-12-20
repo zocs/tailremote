@@ -122,6 +122,18 @@ typedef struct {
     bool update_done;
     char update_toast[96];
 
+    /* Clipboard reads finish in a worker; only the UI thread mutates fields. */
+    pthread_t paste_thread;
+    bool paste_thread_active;
+    atomic_bool paste_done;
+    atomic_bool paste_stop;
+    bool paste_token;
+    uint64_t edit_generation;
+    uint64_t paste_generation;
+    char paste_text[300];
+    size_t paste_length;
+    bool paste_ok;
+
     /* Non-blocking wl-copy / AI helper child watchers */
     struct {
         pid_t pid;
@@ -159,6 +171,9 @@ void tr_panel_poll_wake_result(tr_wl_panel_t *p, int64_t now);
 void tr_panel_cleanup_wake(tr_wl_panel_t *p);
 void tr_panel_poll_update_result(tr_wl_panel_t *p);
 void tr_panel_cleanup_update(tr_wl_panel_t *p);
+void tr_panel_start_paste(tr_wl_panel_t *p, bool token);
+void tr_panel_poll_paste(tr_wl_panel_t *p);
+void tr_panel_cleanup_paste(tr_wl_panel_t *p);
 void tr_panel_action_commit_token_edit(tr_wl_panel_t *p);
 void tr_panel_action_connect_url(tr_wl_panel_t *p);
 void tr_panel_action_copy_url(tr_wl_panel_t *p);

@@ -68,7 +68,9 @@ final class PlatformDisplays {
         displayModeProvider?(id) ?? CGDisplayCopyDisplayMode(id).map(PlatformDisplayMode.init)
     }
 
-    private func applyVirtual(_ spec: VirtualSpec) async throws {
+    private func applyVirtual(_ spec: VirtualSpec, permission: () throws -> Void = {}) async throws {
+        try Task.checkCancellation()
+        try permission()
         guard !configuringVirtual else {
             throw PlatformError("A virtual display change is in progress.", status: 409)
         }
@@ -77,7 +79,7 @@ final class PlatformDisplays {
         if let hook = applyVirtualHook {
             try await hook(spec.width, spec.height, spec.hiDPI)
         } else {
-            try await apply(spec)
+            try await apply(spec, permission: permission)
         }
     }
 
@@ -125,10 +127,14 @@ final class PlatformDisplays {
         }
     }
 
-    func setVirtual(width: Int, height: Int, hiDPI: Bool) async throws {
+    func setVirtual(width: Int, height: Int, hiDPI: Bool, permission: () throws -> Void = {}) async throws {
+        try Task.checkCancellation()
+        try permission()
         let normalized = try Self.validatedVirtualLogicalSize(width: width, height: height, hiDPI: hiDPI)
         let spec = VirtualSpec(width: normalized.width, height: normalized.height, hiDPI: hiDPI)
-        try await applyVirtual(spec)
+        try await applyVirtual(spec, permission: permission)
+        try Task.checkCancellation()
+        try permission()
         var next = settings
         next.virtualDisplay = spec
         next.originalModes?["virtual"] = nil
@@ -203,25 +209,34 @@ final class PlatformDisplays {
         }
     }
 
-    private func apply(_ spec: VirtualSpec) async throws {
+    private func apply(_ spec: VirtualSpec, permission: () throws -> Void) async throws {
+        try Task.checkCancellation()
+        try permission()
         let prepared = try prepareVirtualApply(spec)
         let display = prepared.display
         let id = display.displayID
         try extendDisplay(id, origin: prepared.origin, bounds: prepared.bounds)
-        var mode = try await publishedMode(for: spec, on: id)
+        var mode = try await publishedMode(for: spec, on: id, permission: permission)
+        try Task.checkCancellation()
+        try permission()
         if CGDisplayIsInMirrorSet(id) != 0 { try extendDisplay(id, origin: prepared.origin, bounds: prepared.bounds) }
         if CGDisplayCopyDisplayMode(id)?.ioDisplayModeID != mode.ioDisplayModeID {
             var lastResult: CGError = .success
             for attempt in 0..<5 {
                 if attempt > 0 {
                     try await Task.sleep(nanoseconds: 100_000_000)
+                    try Task.checkCancellation()
+                    try permission()
                     if CGDisplayIsInMirrorSet(id) != 0 { try extendDisplay(id, origin: prepared.origin, bounds: prepared.bounds) }
-                    mode = try await publishedMode(for: spec, on: id)
+                    mode = try await publishedMode(for: spec, on: id, permission: permission)
+                    try Task.checkCancellation()
+                    try permission()
                     if CGDisplayCopyDisplayMode(id)?.ioDisplayModeID == mode.ioDisplayModeID {
                         lastResult = .success
                         break
                     }
                 }
+                try permission()
                 lastResult = CGDisplaySetDisplayMode(id, mode, nil)
                 if lastResult == .success { break }
             }
@@ -242,7 +257,9 @@ final class PlatformDisplays {
         return Array(ids.prefix(Int(count)))
     }
 
-    private func publishedMode(for spec: VirtualSpec, on id: CGDirectDisplayID) async throws -> CGDisplayMode {
+    private func publishedMode(for spec: VirtualSpec, on id: CGDirectDisplayID, permission: () throws -> Void) async throws -> CGDisplayMode {
+        try Task.checkCancellation()
+        try permission()
         let scale = spec.hiDPI ? 2 : 1
         func lookup() -> CGDisplayMode? {
             let matches = PlatformDisplayMode.available(on: id).filter {
@@ -265,6 +282,8 @@ final class PlatformDisplays {
             timeout.cancel()
         }
         for await _ in changes {
+            try Task.checkCancellation()
+            try permission()
             if let mode = lookup() { return mode }
         }
         if let mode = lookup() { return mode }
@@ -293,7 +312,9 @@ final class PlatformDisplays {
         return NSScreen.screens.compactMap(\.platformDisplayID).first { stableID($0) == id }
     }
 
-    func match(_ id: CGDirectDisplayID, width: Int, height: Int, hiDPI: Bool) async throws {
+    func match(_ id: CGDirectDisplayID, width: Int, height: Int, hiDPI: Bool, permission: () throws -> Void = {}) async throws {
+        try Task.checkCancellation()
+        try permission()
         guard let key = stableID(id) else {
             throw PlatformError("This display is unavailable.", status: 404)
         }
@@ -307,7 +328,9 @@ final class PlatformDisplays {
             if (normalized.width, normalized.height) == (current.width, current.height),
                current.pixelWidth == current.width * scale && current.pixelHeight == current.height * scale { return }
             let spec = VirtualSpec(width: normalized.width, height: normalized.height, hiDPI: hiDPI)
-            try await applyVirtual(spec)
+            try await applyVirtual(spec, permission: permission)
+            try Task.checkCancellation()
+            try permission()
             let next = recordingOriginal(current, applied: currentMode(for: id), for: key)
             try save(next)
             return
@@ -368,7 +391,9 @@ final class PlatformDisplays {
         try? await restoreMode(id, onlyIfUnchanged: true)
     }
 
-    func restoreMode(_ id: CGDirectDisplayID, onlyIfUnchanged: Bool = false) async throws {
+    func restoreMode(_ id: CGDirectDisplayID, onlyIfUnchanged: Bool = false, permission: () throws -> Void = {}) async throws {
+        try Task.checkCancellation()
+        try permission()
         guard let key = stableID(id), let current = currentMode(for: id) else {
             throw PlatformError("This display is unavailable.", status: 404)
         }
@@ -384,7 +409,9 @@ final class PlatformDisplays {
         if !original.matches(current) {
             if id == activeVirtualDisplayID {
                 let spec = VirtualSpec(width: original.width, height: original.height, hiDPI: original.pixelWidth > original.width)
-                try await applyVirtual(spec)
+                try await applyVirtual(spec, permission: permission)
+                try Task.checkCancellation()
+                try permission()
                 restoredVirtual = spec
             } else {
                 guard let target = original.restored(from: PlatformDisplayMode.available(on: id)) else {

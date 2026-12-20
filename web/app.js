@@ -390,7 +390,7 @@ function startViewer() {
     if (!isSelectionCurrent(generation)) return;
     await viewerHzReady;
     if (!isSelectionCurrent(generation)) return;
-    if (next.isVirtual && matchViewer && !phoneViewer && !host.viewOnly && !prefs?.viewOnly) {
+    if (next.isVirtual && matchViewer && !phoneViewer && !host.viewOnly && !requestedViewOnly && !getCurrent()?.viewOnly) {
       const isWin = host.platform === 'windows';
       const target = viewerMatchTarget(host.platform, { virtual: true });
       const curW = isWin ? (next.pixelWidth || next.width) : next.width;

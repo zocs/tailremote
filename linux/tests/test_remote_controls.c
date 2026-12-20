@@ -1,4 +1,5 @@
 #include "host/tr_host_access.h"
+#include "panel/tr_panel_text.h"
 
 #undef NDEBUG
 #include <assert.h>
@@ -39,8 +40,36 @@ static void check_cap(const char *json, bool expected_ok, bool expected_present,
     tr_json_free(body);
 }
 
+static void test_clipboard_paste(void) {
+    char token[65] = "Ab";
+    assert(tr_panel_append_paste(token, sizeof(token), " Cd_123- \r\n", 11, true) == TR_PANEL_PASTE_OK);
+    assert(strcmp(token, "AbCd_123-") == 0);
+    assert(tr_panel_append_paste(token, sizeof(token), "invalid/token", 13, true) == TR_PANEL_PASTE_INVALID);
+    assert(strcmp(token, "AbCd_123-") == 0);
+    assert(tr_panel_append_paste(token, sizeof(token), "x\0y", 3, true) == TR_PANEL_PASTE_INVALID);
+    assert(tr_panel_append_paste(token, sizeof(token), "é", 2, true) == TR_PANEL_PASTE_INVALID);
+    assert(tr_panel_append_paste(token, sizeof(token), " \t\n", 3, true) == TR_PANEL_PASTE_EMPTY);
+    memset(token, 'a', 63); token[63] = '\0';
+    assert(tr_panel_append_paste(token, sizeof(token), "Z", 1, true) == TR_PANEL_PASTE_OK);
+    assert(strlen(token) == 64 && token[63] == 'Z');
+    assert(tr_panel_append_paste(token, sizeof(token), "x", 1, true) == TR_PANEL_PASTE_TOO_LONG);
+    assert(strlen(token) == 64 && token[63] == 'Z');
+
+    char url[300] = "";
+    const char *link = " https://host.example/t/Abcd_123-\r\n";
+    assert(tr_panel_append_paste(url, sizeof(url), link, strlen(link), false) == TR_PANEL_PASTE_OK);
+    assert(strcmp(url, "https://host.example/t/Abcd_123-") == 0);
+    assert(tr_panel_append_paste(url, sizeof(url), "bad\nline", 8, false) == TR_PANEL_PASTE_INVALID);
+    assert(strcmp(url, "https://host.example/t/Abcd_123-") == 0);
+    memset(url, 'a', 298); url[298] = '\0';
+    assert(tr_panel_append_paste(url, sizeof(url), "z", 1, false) == TR_PANEL_PASTE_OK);
+    assert(tr_panel_append_paste(url, sizeof(url), "z", 1, false) == TR_PANEL_PASTE_TOO_LONG);
+    assert(strlen(url) == 299);
+}
+
 int main(void) {
     test_permissions();
+    test_clipboard_paste();
     check_cap("{}", true, false, 1234, 5678);
     check_cap("{\"maxWidth\":1920,\"maxHeight\":1080}", true, true, 1920, 1080);
     check_cap("{\"maxWidth\":null,\"maxHeight\":null}", true, true, 0, 0);

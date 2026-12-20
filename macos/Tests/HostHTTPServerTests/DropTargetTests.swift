@@ -4,6 +4,46 @@ import XCTest
 
 final class DropTargetTests: XCTestCase {
     @MainActor
+    func testPasteRevocationStopsActivationAndKeepsKeyUpCleanup() async {
+        var allowed = true
+        var activated = false
+        var pasted = false
+        let result = await DropTargetProbe.performPasteWithActivationCheck(
+            targetPID: 123, activate: { _ in activated = true },
+            postClick: { allowed = false; return true }, frontmostPID: { nil },
+            postPasteShortcut: { pasted = true; return true }, permitted: { allowed }, initialSettleMs: 0
+        )
+        XCTAssertFalse(result)
+        XCTAssertFalse(activated)
+        XCTAssertFalse(pasted)
+        allowed = true
+        var posted: [CGEventType] = []
+        let keys = await DropTargetProbe.postCommandVPasteEvents(
+            makeKeyEvent: { CGEvent(keyboardEventSource: nil, virtualKey: $0, keyDown: $1) },
+            post: { event in posted.append(event.type); if event.type == .keyDown { allowed = false } },
+            permitted: { allowed }, keyHoldMs: 1
+        )
+        XCTAssertFalse(keys)
+        XCTAssertEqual(posted, [.flagsChanged, .keyDown, .keyUp, .flagsChanged])
+    }
+
+    @MainActor
+    func testCancelledActivationWaitNeverPastes() async {
+        var clicked = false
+        var pasted = false
+        let operation = Task { @MainActor in
+            await DropTargetProbe.performPasteWithActivationCheck(
+                targetPID: 123, activate: { _ in }, postClick: { clicked = true; return true },
+                frontmostPID: { 123 }, postPasteShortcut: { pasted = true; return true }, initialSettleMs: 10_000
+            )
+        }
+        while !clicked { await Task.yield() }
+        operation.cancel()
+        let result = await operation.value
+        XCTAssertFalse(result)
+        XCTAssertFalse(pasted)
+    }
+    @MainActor
     func testValidateFolderDestinationRequiresLiveProbeAndRejectsUnprobedHomeTraversalAndSymlinks() throws {
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent("tailremote-drop-test-\(UUID().uuidString)", isDirectory: true)

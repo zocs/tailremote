@@ -69,6 +69,7 @@ public:
     void sendClipboardMessage(const std::string& text);
     friend struct SessionAccessTestAccess;
     bool viewOnly() const { return viewOnly_.load(std::memory_order_acquire); }
+    bool hostViewOnly() const { return hostViewOnly_.load(std::memory_order_acquire); }
     void setAccess(bool hostViewOnly, bool requestedViewOnly);
     bool requestedViewOnly() const { return requestedViewOnly_.load(std::memory_order_acquire); }
     bool updateResolution(int maxWidth, int maxHeight);
@@ -89,7 +90,7 @@ private:
     void syncAudioLocked(bool wantAudio);
 
     std::mutex accessMutex_;
-    std::atomic_bool viewOnly_{false}, requestedViewOnly_{false};
+    std::atomic_bool viewOnly_{false}, requestedViewOnly_{false}, hostViewOnly_{false};
     VideoCodec activeCodec_ = VideoCodec::H264;
     H264Profile activeProfile_{};
     bool activeHdr_ = false;

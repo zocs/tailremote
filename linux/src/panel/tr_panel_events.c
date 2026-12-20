@@ -349,6 +349,11 @@ static void on_keyboard_key(void *data, struct wl_keyboard *kbd, uint32_t serial
         char *buffer = token ? p->state.token_buf : p->state.connect_url;
         size_t capacity = token ? sizeof(p->state.token_buf) : sizeof(p->state.connect_url);
         size_t length = strlen(buffer);
+        if (key == 47 && (p->kbd_mods & 0x04U)) { /* Ctrl+V: never insert a literal v. */
+            tr_panel_start_paste(p, token);
+            return;
+        }
+        ++p->edit_generation;
         if (key == TR_KEY_ESC) {
             p->state.token_editing = false;
             p->state.connect_editing = false;

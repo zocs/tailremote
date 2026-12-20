@@ -472,7 +472,7 @@ private final class ActiveSession {
         if let requested { requestedViewOnly = requested }
         if let host { hostViewOnly = host }
         if !previous && viewOnly { controls.releaseHeld() }
-        sendMessage("{\"type\":\"session-access\",\"viewOnly\":\(viewOnly)}")
+        sendMessage("{\"type\":\"session-access\",\"viewOnly\":\(viewOnly),\"hostViewOnly\":\(hostViewOnly)}")
     }
 
     func setDisplay(_ newDisplayID: CGDirectDisplayID) {
