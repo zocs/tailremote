@@ -119,20 +119,29 @@ int main() {
         return http::requestDirect(L"127.0.0.1", static_cast<uint16_t>(port), opts);
     };
     CHECK(probe(cookiePair).status == 200);
+    // Production session routes accept UUID-style hexadecimal IDs, matching /api/offer.
     const auto ownerCookie = cookiePair.substr(cookiePair.find('=') + 1);
     auto directSession = std::make_shared<tv::Session>(state.rtc, display, 60, 25000000);
-    { std::lock_guard lock(state.mutex); state.sessions.emplace("owned", Active{ownerCookie, {}, {}, true, directSession}); }
-    auto access = [&](const std::string& cookie, const std::string& body, const wchar_t* path = L"/api/sessions/owned/access") {
+    { std::lock_guard lock(state.mutex); state.sessions.emplace("abcdef01-2345-6789-abcd-0123456789ab", Active{ownerCookie, {}, {}, true, directSession}); }
+    auto access = [&](const std::string& cookie, const std::string& body, const wchar_t* path = L"/api/sessions/abcdef01-2345-6789-abcd-0123456789ab/access") {
         http::RequestOptions opts; opts.method = L"POST"; opts.path = path;
-        const auto headers = origin + L"Cookie: " + i18n::toWide(cookie) + L"\r\nX-TailRemote-Session: owned\r\n";
+        const auto headers = origin + L"Cookie: " + i18n::toWide(cookie) + L"\r\nX-TailRemote-Session: abcdef01-2345-6789-abcd-0123456789ab\r\n";
         opts.headers = headers.c_str(); opts.body = body;
         return http::requestDirect(L"127.0.0.1", static_cast<uint16_t>(port), opts);
     };
     auto accessResult = access(cookiePair, R"({"viewOnly":true})");
+    if (!(accessResult.status == 200 && JsonDoc::parse(accessResult.body)["viewOnly"].boolean()))
+        std::fprintf(stderr, "access response: transport=%d status=%lu winHttpError=%lu body=%s\n",
+                     int(accessResult.transportOk), static_cast<unsigned long>(accessResult.status),
+                     static_cast<unsigned long>(accessResult.winHttpError), accessResult.body.c_str());
     CHECK(accessResult.status == 200 && JsonDoc::parse(accessResult.body)["viewOnly"].boolean());
     CHECK(directSession->viewOnly() && directSession->requestedViewOnly());
     { std::lock_guard lock(state.mutex); state.viewOnly = true; directSession->setAccess(true, true); }
     accessResult = access(cookiePair, R"({"viewOnly":false})");
+    if (!(accessResult.status == 200 && JsonDoc::parse(accessResult.body)["viewOnly"].boolean()))
+        std::fprintf(stderr, "access response: transport=%d status=%lu winHttpError=%lu body=%s\n",
+                     int(accessResult.transportOk), static_cast<unsigned long>(accessResult.status),
+                     static_cast<unsigned long>(accessResult.winHttpError), accessResult.body.c_str());
     CHECK(accessResult.status == 200 && JsonDoc::parse(accessResult.body)["viewOnly"].boolean());
     CHECK(directSession->viewOnly() && !directSession->requestedViewOnly());
     auto secondViewer = auth("Exact-Token_123"); CHECK(secondViewer.status == 200);

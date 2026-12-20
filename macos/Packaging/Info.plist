@@ -17,15 +17,15 @@
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleShortVersionString</key>
-    <string>2.0.0</string>
+    <string>2.3.3</string>
     <key>CFBundleVersion</key>
-    <string>2.0.0</string>
+    <string>2.3.3</string>
     <key>LSMinimumSystemVersion</key>
     <string>13.0</string>
     <key>LSUIElement</key>
     <true/>
     <key>NSLocalNetworkUsageDescription</key>
-    <string>TailRemote connects your browser to this Mac over your Tailscale network.</string>
+    <string>TailRemote connects your browser to this Mac over your local network or configured VPN.</string>
     <key>NSAudioCaptureUsageDescription</key>
     <string>Stream this Mac’s system audio when the viewer turns sound on.</string>
 </dict>

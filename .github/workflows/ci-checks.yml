@@ -213,15 +213,18 @@ jobs:
           ctest --test-dir build-linux-asan --output-on-failure \
             -R "^(test_proc|test_tailhttp_guards|test_wol|test_capture_fit|test_input_keymap|test_input_xkb|test_transfer_pacer|test_update_check|test_panel_browser|test_local_auth|test_serve_error_log|test_tailscale|test_tailscale_proxy_peer|test_transfer_sanitize|test_vaapi_hevc_geom|test_vdisp_lifecycle|test_remote_controls)$"
 
+      - name: Package Linux preview
+        run: |
+          mkdir -p dist/linux-preview
+          cp build-linux/tailremote LICENSE THIRD_PARTY_LICENSES.md dist/linux-preview/
+          cp -R web dist/linux-preview/web
+          tar -czf dist/TailRemote-2.3.3-preview.1-linux-x86_64.tar.gz -C dist/linux-preview .
+
       - name: Upload Linux host for testing
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: linux-host-testing
-          path: |
-            build-linux/tailremote
-            web/
-            LICENSE
-            THIRD_PARTY_LICENSES.md
+          path: dist/TailRemote-2.3.3-preview.1-linux-x86_64.tar.gz
           if-no-files-found: error
 
   macos-tests:
@@ -257,11 +260,11 @@ jobs:
           SIGN_IDENTITY: '-'
         run: |
           ./macos/build.sh --debug
-          ditto -c -k --sequesterRsrc --keepParent macos/.build/TailRemote.app macos/.build/TailRemote-testing.zip
+          ditto -c -k --sequesterRsrc --keepParent macos/.build/TailRemote.app macos/.build/TailRemote-2.3.3-preview.1-macos-arm64.zip
 
       - name: Upload macOS app for testing
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: macos-app-testing
-          path: macos/.build/TailRemote-testing.zip
+          path: macos/.build/TailRemote-2.3.3-preview.1-macos-arm64.zip
           if-no-files-found: error
