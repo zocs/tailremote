@@ -84,6 +84,8 @@ HEADED=1 node tests/e2e/viewer.mjs "$HOST_URL/display/virtual" --fixture
 
 All native compilation and native tests for the remote desktop controls branch run on GitHub Actions. Push feat/remote-desktop-controls to run CI Checks (Web, Linux, macOS) and Build Windows (Unsigned). These workflows produce test artifacts without publishing a release. No local native compilation is required.
 
+macOS preview builds cover both Apple Silicon (arm64) and Intel (x86_64). CI runs each architecture on its matching hosted runner, uses separate dependency caches and artifact names, and checks the packaged Mach-O architecture before upload. The Intel package is named TailRemote-2.3.3-preview.1-macos-x86_64.zip.
+
 The browser Stream panel independently controls transmission resolution, frame rate and an integer bandwidth cap from 1 to 50 Mbps. Automatic or original transmission resolution is separate from Fit/1:1 display scaling. Host hardware and negotiated codec limits determine the actual stream; current measurements appear in the panel. Changes persist across reconnects and display switches.
 
 The host sharing settings provide view-only and an editable 8-64 character access token (ASCII letters, digits, underscores and hyphens). The browser has its own view-only control. Effective permission is the intersection of host and viewer choices: a host that allows only viewing cannot be remotely upgraded. In view-only mode, video/audio and per-session streaming/display selection remain available, while input, clipboard, files, unlock and host display mutations are blocked. Random login cookies are distinct from the reusable access token and are revoked when it changes.

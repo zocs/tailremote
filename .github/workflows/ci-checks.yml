@@ -228,12 +228,22 @@ jobs:
           if-no-files-found: error
 
   macos-tests:
-    name: macOS HostHTTPServerTests
+    name: macOS HostHTTPServerTests (${{ matrix.arch }})
     needs: changes
     if: >-
       needs.changes.outputs.macos == 'true' &&
       (github.repository != 'LewisOrton/tailremote-dev' || github.event_name == 'workflow_dispatch')
-    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            arch: arm64
+          - runner: macos-15-intel
+            arch: x86_64
+    runs-on: ${{ matrix.runner }}
+    env:
+      ARCH: ${{ matrix.arch }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -247,10 +257,13 @@ jobs:
       - name: Build minimal Mbed TLS 3.6.x
         run: ./tailrtc/scripts/build_mbedtls_min.sh
 
+      - name: Verify runner architecture
+        run: test "$(uname -m)" = "$ARCH"
+
       - name: Run macOS HostHTTPServerTests
         env:
           TAILREMOTE_SKIP_WEBRTC: '1'
-        run: swift test --package-path macos --disable-automatic-resolution --filter HostHTTPServerTests
+        run: swift test --package-path macos --arch "$ARCH" --disable-automatic-resolution --filter HostHTTPServerTests
 
       - name: Run macOS release contract tests
         run: python3 -m unittest -v tests/macos/test_release_contract.py
@@ -260,11 +273,12 @@ jobs:
           SIGN_IDENTITY: '-'
         run: |
           ./macos/build.sh --debug
-          ditto -c -k --sequesterRsrc --keepParent macos/.build/TailRemote.app macos/.build/TailRemote-2.3.3-preview.1-macos-arm64.zip
+          test "$(lipo -archs macos/.build/TailRemote.app/Contents/MacOS/TailRemote)" = "$ARCH"
+          ditto -c -k --sequesterRsrc --keepParent macos/.build/TailRemote.app "macos/.build/TailRemote-2.3.3-preview.1-macos-$ARCH.zip"
 
       - name: Upload macOS app for testing
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: macos-app-testing
-          path: macos/.build/TailRemote-2.3.3-preview.1-macos-arm64.zip
+          name: macos-app-testing-${{ matrix.arch }}
+          path: macos/.build/TailRemote-2.3.3-preview.1-macos-${{ matrix.arch }}.zip
           if-no-files-found: error
