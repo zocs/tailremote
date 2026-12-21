@@ -8,6 +8,7 @@ namespace panel_ui {
 DialogState dialogs{};
 static int connectionPopoverMode = 0; // port, custom token, viewer URL
 static HWND weakTokenCheckbox = nullptr;
+static std::string initialTokenText;
 
 // --- Direct Port Popover ---
 
@@ -19,11 +20,13 @@ void applyPortFromPopover() {
         auto value = utf8(txt);
         if (connectionPopoverMode == 1) {
             const bool weak = weakTokenCheckbox && SendMessageW(weakTokenCheckbox, BM_GETCHECK, 0, 0) == BST_CHECKED;
-            if (!tv::isValidCustomDirectToken(value, weak)) {
+            const bool tokenEdited = value != initialTokenText;
+            if (tokenEdited && !tv::isValidCustomDirectToken(value, weak)) {
                 dialogs.portHintText = weak ? L"Use 4-64 characters; digits alone are allowed." : L"Use 8-64 characters; digits alone are allowed.";
                 dialogs.portHintError = true; InvalidateRect(dialogs.portWindow, nullptr, FALSE); return;
             }
-            auto doc = tv::MutJsonDoc::object(); doc.root().set("token", value).set("allowWeakToken", weak);
+            auto doc = tv::MutJsonDoc::object(); doc.root().set("allowWeakToken", weak);
+            if (tokenEdited) doc.root().set("token", value);
             DestroyWindow(dialogs.portWindow); sendDirectAction(doc.dump()); return;
         }
         if (!(value.starts_with("http://") || value.starts_with("https://")) ||
@@ -175,6 +178,7 @@ LRESULT CALLBACK portProc(HWND w, UINT msg, WPARAM a, LPARAM b) {
     case WM_CREATE: {
         applyPopoverDwmStyle(w);
         auto curPort = connectionPopoverMode == 1 ? wide(model.directToken) : connectionPopoverMode == 2 ? L"" : std::to_wstring(model.directPort);
+        initialTokenText = connectionPopoverMode == 1 ? model.directToken : std::string();
         dialogs.portEdit = CreateWindowExW(0, L"EDIT", curPort.c_str(),
                                            WS_CHILD | WS_VISIBLE | WS_TABSTOP | (connectionPopoverMode == 0 ? ES_NUMBER : 0) | ES_AUTOHSCROLL,
                                            0, 0, 1, 1, w, (HMENU)(INT_PTR)PortEdit, GetModuleHandleW(nullptr), nullptr);
@@ -233,6 +237,7 @@ LRESULT CALLBACK portProc(HWND w, UINT msg, WPARAM a, LPARAM b) {
         dialogs.portApplyBtn = nullptr;
         dialogs.portWindow = nullptr;
         weakTokenCheckbox = nullptr;
+        initialTokenText.clear();
         return 0;
     }
     return DefWindowProcW(w, msg, a, b);

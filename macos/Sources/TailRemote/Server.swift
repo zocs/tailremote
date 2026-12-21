@@ -108,6 +108,7 @@ actor HostHTTPServer {
     private var directConfig = DirectNetworkConfig()
     private var directSessions: [String: Date] = [:]
     private var directGeneration: UInt64 = 0
+    private var directAuthGeneration: UInt64 = 0
     private var authFailures: [String: [Date]] = [:]
 
     private let webRoot: URL
@@ -203,6 +204,7 @@ actor HostHTTPServer {
 
     func stop() async {
         directGeneration &+= 1
+        directAuthGeneration &+= 1
         directSessions.removeAll()
         directConfig.enabled = false
         await stopDirect()
@@ -228,7 +230,10 @@ actor HostHTTPServer {
     }
 
     private func applyDirectConfig(_ config: DirectNetworkConfig) {
-        if !config.enabled || config.token != directConfig.token || config.tokenIsCustom != directConfig.tokenIsCustom { directSessions.removeAll() }
+        if !config.enabled || config.token != directConfig.token || config.tokenIsCustom != directConfig.tokenIsCustom {
+            directAuthGeneration &+= 1
+            directSessions.removeAll()
+        }
         directConfig = config
     }
 
@@ -378,7 +383,7 @@ actor HostHTTPServer {
                             "location": "/",
                             "cache-control": "no-store",
                             "referrer-policy": "no-referrer",
-                            "set-cookie": makeDirectCookie(token: matchedToken),
+                            "set-cookie": makeDirectCookie(token: matchedToken, authGeneration: directAuthGeneration),
                             "x-frame-options": "DENY",
                             "x-content-type-options": "nosniff"
                         ]
@@ -405,9 +410,10 @@ actor HostHTTPServer {
             }
             let matchedToken = directConfig.token
             if DirectNetworkConfig.tokenMatches(queryToken, expected: matchedToken, tokenIsCustom: directConfig.tokenIsCustom) {
+                let matchedGeneration = directAuthGeneration
                 clearAuthFailures(peerIP)
                 let base = await response(to: request, local: false, direct: true, origin: origin, clientIP: peerIP, hostHeader: host, inlineStatus: true)
-                return makeBootstrapResponse(base: base, path: request.path, token: matchedToken)
+                return makeBootstrapResponse(base: base, path: request.path, token: matchedToken, authGeneration: matchedGeneration)
             }
             recordAuthFailure(peerIP)
         }
@@ -451,8 +457,8 @@ actor HostHTTPServer {
         return resp
     }
 
-    private func makeBootstrapResponse(base: HostResponse, path: String, token: String) -> HostResponse {
-        let cookie = makeDirectCookie(token: token)
+    private func makeBootstrapResponse(base: HostResponse, path: String, token: String, authGeneration: UInt64) -> HostResponse {
+        let cookie = makeDirectCookie(token: token, authGeneration: authGeneration)
         if base.status == 200, base.headers["content-type"]?.lowercased().hasPrefix("text/html") == true {
             var respHeaders = base.headers
             respHeaders["cache-control"] = "no-store"
@@ -556,7 +562,7 @@ actor HostHTTPServer {
         clearAuthFailures(peerIP)
         do {
             return try .json(["ok": true], status: 200, extraHeaders: [
-                "Set-Cookie": makeDirectCookie(token: directConfig.token)
+                "Set-Cookie": makeDirectCookie(token: directConfig.token, authGeneration: directAuthGeneration)
             ])
         } catch {
             return .error(error.localizedDescription, status: 500)
@@ -575,8 +581,9 @@ actor HostHTTPServer {
         return nil
     }
 
-    private func makeDirectCookie(token: String) -> String {
-        guard directConfig.enabled, DirectNetworkConfig.constantTimeEqual(token, directConfig.token) else { return makeClearDirectCookie() }
+    private func makeDirectCookie(token: String, authGeneration: UInt64) -> String {
+        guard directConfig.enabled, authGeneration == directAuthGeneration,
+              DirectNetworkConfig.constantTimeEqual(token, directConfig.token) else { return makeClearDirectCookie() }
         directSessions = directSessions.filter { $0.value > Date() }
         if directSessions.count >= 1024, let oldest = directSessions.min(by: { $0.value < $1.value }) { directSessions.removeValue(forKey: oldest.key) }
         let session = LocalKeyStore.generateKey()

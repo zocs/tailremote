@@ -5,6 +5,28 @@ import XCTest
 @testable import TailRemote
 
 final class DirectShortTokenTests: XCTestCase {
+    private actor BootstrapGate {
+        private var entered = false
+        private var arrival: CheckedContinuation<Void, Never>?
+        private var release: CheckedContinuation<Void, Never>?
+
+        func holdResponse() async {
+            entered = true
+            arrival?.resume()
+            arrival = nil
+            await withCheckedContinuation { release = $0 }
+        }
+
+        func waitUntilEntered() async {
+            if entered { return }
+            await withCheckedContinuation { arrival = $0 }
+        }
+
+        func finish() {
+            release?.resume()
+            release = nil
+        }
+    }
     private var root: URL!
     private var server: HostHTTPServer!
     private var runTask: Task<Void, Error>!
@@ -205,6 +227,40 @@ final class DirectShortTokenTests: XCTestCase {
         }
         let body = try JSONSerialization.data(withJSONObject: ["token": token])
         XCTAssertEqual(try request("/api/auth", method: "POST", headers: ["Origin": origin], body: body, on: directPort).status, 200)
+    }
+
+    func testQueryBootstrapCannotMintCookieAfterTokenMatchingPolicyChanges() async throws {
+        let gate = BootstrapGate()
+        let isolated = HostHTTPServer(
+            webRoot: root.appendingPathComponent("web"), port: 0,
+            handler: { request in
+                if request.path == "/api/status" { await gate.holdResponse() }
+                return try .json(["ok": true])
+            },
+            createUpload: { _, _, _, _, _, _ in throw PlatformError("unused", status: 500) },
+            downloadLookup: { _ in nil }
+        )
+        let running = Task { try await isolated.run() }
+        defer { running.cancel(); Task { await isolated.stop() } }
+        try await isolated.waitUntilListening()
+        let port = try unusedPort()
+        try await isolated.configureDirect(DirectNetworkConfig(enabled: true, port: port, token: "ABC123", tokenIsCustom: false))
+        let responseTask = Task.detached {
+            let client = try TCPClient(host: "127.0.0.1", port: port)
+            let crlf = String(decoding: [13, 10] as [UInt8], as: UTF8.self)
+            let lines = ["GET /?token=abc-123 HTTP/1.1", "Host: 127.0.0.1:" + String(port), "Connection: close", "", ""]
+            try client.write(lines.joined(separator: crlf))
+            return try client.response()
+        }
+        await gate.waitUntilEntered()
+        try await isolated.configureDirect(DirectNetworkConfig(enabled: true, port: port, token: "ABC123", allowWeakToken: true, tokenIsCustom: true))
+        await gate.finish()
+        let response = try await responseTask.value
+        XCTAssertEqual(response.status, 200)
+        let cookie = response.headers["set-cookie"] ?? ""
+        XCTAssertTrue(cookie.contains("tr_direct=;"), "The obsolete normalized token must not mint a credential")
+        XCTAssertTrue(cookie.contains("Max-Age=0"))
+        await isolated.stop()
     }
 
     func testLegacyHexTokenRemainsExactAndCompatible() async throws {
