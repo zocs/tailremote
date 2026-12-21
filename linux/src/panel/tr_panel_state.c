@@ -62,7 +62,7 @@ void tr_panel_update_direct_url_and_qr(tr_panel_state_t *st) {
     }
     const char *addr = st->direct_addrs[st->direct_addr_index];
     char qr_target[300];
-    if (is_short_direct_token(st->direct_token)) {
+    if (!st->token_is_custom && is_short_direct_token(st->direct_token)) {
         snprintf(st->direct_url, sizeof(st->direct_url), "http://%s:%u/t/%s",
                  addr, (unsigned)st->direct_port, st->direct_token);
         snprintf(qr_target, sizeof(qr_target), "HTTP://%s:%u/T/%s",
@@ -300,6 +300,8 @@ static bool fetch_local_status_port(uint16_t port, tr_panel_state_t *st) {
         if (dp > 0 && dp <= 65535) st->direct_port = (uint16_t)dp;
         const char *dtok = tr_jv_str(tr_jv_get(dn, "token"), NULL);
         if (dtok) snprintf(st->direct_token, sizeof(st->direct_token), "%s", dtok);
+        st->allow_weak_token = tr_jv_bool(tr_jv_get(dn, "allowWeakToken"), false);
+        st->token_is_custom = tr_jv_bool(tr_jv_get(dn, "tokenIsCustom"), !is_short_direct_token(st->direct_token));
         const char *derr = tr_jv_str(tr_jv_get(dn, "error"), NULL);
         snprintf(st->direct_error, sizeof(st->direct_error), "%s", derr ? derr : "");
     }
@@ -366,6 +368,8 @@ bool tr_panel_post_local_direct(uint16_t port, const char *json_body, tr_panel_s
     if (dp > 0 && dp <= 65535) st->direct_port = (uint16_t)dp;
     const char *dtok = tr_jv_str(tr_jv_get(root, "token"), NULL);
     if (dtok) snprintf(st->direct_token, sizeof(st->direct_token), "%s", dtok);
+    st->allow_weak_token = tr_jv_bool(tr_jv_get(root, "allowWeakToken"), false);
+    st->token_is_custom = tr_jv_bool(tr_jv_get(root, "tokenIsCustom"), !is_short_direct_token(st->direct_token));
     st->direct_error[0] = '\0';
     tr_json_free(root);
     return true;
@@ -487,6 +491,8 @@ void tr_panel_merge_live_state(tr_panel_state_t *dst, const tr_panel_state_t *sr
         dst->host_port = src->host_port;
         dst->active_sessions = src->active_sessions;
         dst->direct_enabled = src->direct_enabled;
+        dst->allow_weak_token = src->allow_weak_token;
+        dst->token_is_custom = src->token_is_custom;
         dst->direct_port = src->direct_port;
         snprintf(dst->direct_token, sizeof(dst->direct_token), "%s", src->direct_token);
         snprintf(dst->direct_error, sizeof(dst->direct_error), "%s", src->direct_error);

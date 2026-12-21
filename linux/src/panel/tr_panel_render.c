@@ -247,7 +247,9 @@ void tr_panel_render(const tr_gfx_t *g, cairo_t *cr, int scale,
                                                   addr_hot ? pal->hover : tr_panel_rgba_with_alpha(pal->fg, 0.05),
                                                   addr_hot ? pal->border_strong : pal->border, 1.0);
                 const char *ip = st->direct_addrs[st->direct_addr_index];
-                tr_panel_draw_text_box(g, cr, ip, l->direct_addr.x + 10.0, l->direct_addr.y,
+                char address[96];
+                snprintf(address, sizeof(address), "http://%s:%u", ip, (unsigned)st->direct_port);
+                tr_panel_draw_text_box(g, cr, address, l->direct_addr.x + 10.0, l->direct_addr.y,
                                        l->direct_addr.w - 28.0, l->direct_addr.h, &f_mono, pal->fg);
                 if (st->direct_addr_count > 1) {
                     tr_panel_draw_icon_chevron_down(g, cr, l->direct_addr.x + l->direct_addr.w - 13.0,
@@ -289,14 +291,22 @@ void tr_panel_render(const tr_gfx_t *g, cairo_t *cr, int scale,
         st->view_only ? "View only: On" : "View only: Off", !st->host_running,
         hovered.kind == TR_HIT_VIEW_ONLY, pressed.kind == TR_HIT_VIEW_ONLY, &f_hint, pal);
     if (st->share_tab == TR_TAB_DIRECT) {
-        char token_text[96];
-        snprintf(token_text, sizeof(token_text), st->token_editing ? "Token: %s|" : "Token: %s (edit)",
-                 st->token_editing ? st->token_buf : st->direct_token);
+        char token_text[256];
+        const char *address = st->direct_addr_count ? st->direct_addrs[st->direct_addr_index] : "";
+        if (st->token_editing)
+            snprintf(token_text, sizeof(token_text), "Token (%d-64): %s|", st->allow_weak_token ? 4 : 8, st->token_buf);
+        else if (address[0])
+            snprintf(token_text, sizeof(token_text), "http://%s:%u  |  %s", address, (unsigned)st->direct_port, st->direct_token);
+        else
+            snprintf(token_text, sizeof(token_text), "No network address  |  %s", st->direct_token);
         tr_panel_fill_stroke_rounded_rect(g, cr, l->direct_token.x, l->direct_token.y,
             l->direct_token.w, l->direct_token.h, 6.0, pal->surface_alt,
             st->token_editing ? pal->accent : pal->border, 1.0);
         tr_panel_draw_text_box(g, cr, token_text, l->direct_token.x + 8.0, l->direct_token.y,
             l->direct_token.w - 16.0, l->direct_token.h, &f_hint, pal->fg);
+        tr_panel_draw_secondary_btn(g, cr, l->weak_token,
+            st->allow_weak_token ? "[x] Allow weak password (4+)" : "[ ] Allow weak password (8+)",
+            !st->host_running, hovered.kind == TR_HIT_WEAK_TOKEN, pressed.kind == TR_HIT_WEAK_TOKEN, &f_hint, pal);
     }
 
     /* 5. My Devices section header */

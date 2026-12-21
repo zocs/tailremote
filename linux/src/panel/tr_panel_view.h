@@ -213,6 +213,7 @@ typedef enum {
     TR_HIT_DIRECT_TOGGLE,
     TR_HIT_DIRECT_TOKEN,
     TR_HIT_VIEW_ONLY,
+    TR_HIT_WEAK_TOKEN,
     TR_HIT_CONNECT_URL,
     TR_HIT_CONNECT,
     TR_HIT_DIRECT_PORT,
@@ -251,6 +252,7 @@ typedef struct {
     tr_rect_t direct_toggle;
     tr_rect_t direct_token;
     tr_rect_t view_only;
+    tr_rect_t weak_token;
     tr_rect_t connect_url;
     tr_rect_t connect_btn;
     tr_rect_t direct_port_pill;

@@ -18,6 +18,29 @@ using namespace tv;
     } while (0)
 
 int main() {
+    CHECK(!isValidCustomDirectToken("1234"));
+    CHECK(isValidCustomDirectToken("1234", true));
+    CHECK(isValidCustomDirectToken("aaaa", true));
+    CHECK(!isValidCustomDirectToken("123", true));
+    CHECK(!isValidCustomDirectToken("12 4", true));
+    CHECK(directTokenMatches("123456", "123456", true));
+    CHECK(!directTokenMatches("123-456", "123456", true));
+    CHECK(directTokenMatches("123-456", "123456", false));
+    DirectConfig weakConfig;
+    std::string error;
+    const std::string weakValue = "1234", strongValue = "12345678";
+    CHECK(!updateDirectCredential(weakConfig, false, &weakValue, false, &error));
+    CHECK(weakConfig.token.empty() && !weakConfig.allowWeakToken);
+    CHECK(updateDirectCredential(weakConfig, true, &weakValue, false, &error));
+    CHECK(weakConfig.allowWeakToken && weakConfig.tokenIsCustom && weakConfig.token == weakValue);
+    CHECK(!updateDirectCredential(weakConfig, false, nullptr, false, &error));
+    CHECK(weakConfig.allowWeakToken && weakConfig.token == weakValue);
+    CHECK(updateDirectCredential(weakConfig, false, &strongValue, false, &error));
+    CHECK(!weakConfig.allowWeakToken && weakConfig.tokenIsCustom);
+    CHECK(updateDirectCredential(weakConfig, false, nullptr, true, &error));
+    CHECK(!weakConfig.tokenIsCustom && isShortDirectToken(weakConfig.token));
+    CHECK(directShareURL("192.168.1.2", 7444, "1234", true) == "http://192.168.1.2:7444/?token=1234");
+    CHECK(directQRURL("192.168.1.2", 7444, "123456", true) == "http://192.168.1.2:7444/?token=123456");
     CHECK(isValidCustomDirectToken("Abcdef_-"));
     CHECK(isValidCustomDirectToken(std::string(64, 'A')));
     CHECK(!isValidCustomDirectToken(std::string(65, 'A')));

@@ -12,6 +12,8 @@ Default host UI emphasizes start/stop sharing and connecting by URL. Tailscale m
 
 Support a custom access token of 8-64 ASCII letters/digits/underscore/hyphen through local settings and POST /api/direct, preserving random generation. Custom tokens are exact and case-sensitive. Separate random HttpOnly session cookies from the reusable token. Invalidate cookie sessions when the token changes or sharing is disabled. Preserve local-key/origin checks, rate limiting and token-link flows.
 
+Follow-up approved on 2026-12-21: add persisted allowWeakToken, default false. When enabled, custom tokens may contain 4-64 URL-safe ASCII characters, including only digits or only letters; no character-category combinations are required. With the option disabled the custom minimum remains eight. Explicit custom tokens are marked tokenIsCustom so even six-character values compare exactly; generated legacy short codes retain their normalization. Disabling weak tokens rejects an active custom token shorter than eight unless the same update replaces or rotates it. Policy validation is atomic. Display the base address followed by a decorative divider and a token label; copy and QR use the complete valid token-bearing URL without decorative characters. Publish the update as v2.3.3-preview.2, with both macOS architectures.
+
 ## Cross-platform wire contract
 
 - GET /api/status: top-level viewOnly boolean describing host policy.

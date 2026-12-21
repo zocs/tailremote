@@ -137,12 +137,27 @@ std::string normalizeShortDirectCandidate(std::string_view candidate) {
     return out;
 }
 
-bool isValidCustomDirectToken(std::string_view token) {
-    if (token.size() < 8 || token.size() > 64) return false;
+bool isValidCustomDirectToken(std::string_view token, bool allowWeakToken) {
+    if (token.size() < (allowWeakToken ? 4u : 8u) || token.size() > 64) return false;
     for (unsigned char c : token)
         if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
               (c >= '0' && c <= '9') || c == '_' || c == '-')) return false;
     return true;
+}
+bool updateDirectCredential(DirectConfig& cfg, bool allowWeakToken, const std::string* token, bool rotate, std::string* err) {
+    DirectConfig next = cfg; next.allowWeakToken = allowWeakToken;
+    auto fail = [&](const char* message) { if (err) *err = message; return false; };
+    if (token) {
+        if (rotate) return fail("Choose token or rotateToken");
+        if (!isValidCustomDirectToken(*token, allowWeakToken)) return fail(allowWeakToken ? "Token must contain 4-64 ASCII letters, digits, underscores or hyphens" : "Token must contain 8-64 ASCII letters, digits, underscores or hyphens");
+        next.token = *token; next.tokenIsCustom = true;
+    } else if (rotate) {
+        next.token = generateDirectToken(err); next.tokenIsCustom = false;
+        if (next.token.empty()) return false;
+    }
+    if (!allowWeakToken && next.tokenIsCustom && !next.token.empty() && next.token.size() < 8)
+        return fail("Set a token of at least 8 characters or reset it before disabling weak passwords");
+    cfg = std::move(next); return true;
 }
 std::string generateDirectCookie() {
     uint8_t bytes[32]{};
@@ -152,10 +167,10 @@ std::string generateDirectCookie() {
     for (auto b : bytes) { out += hex[b >> 4]; out += hex[b & 15]; }
     return out;
 }
-bool directTokenMatches(std::string_view candidate, std::string_view expected) {
+bool directTokenMatches(std::string_view candidate, std::string_view expected, bool tokenIsCustom) {
     // Generated six-character Crockford codes retain their legacy entry behavior.
-    // Custom tokens have a minimum length of eight and always compare exactly.
-    if (isShortDirectToken(expected)) return constantTimeEqual(normalizeShortDirectCandidate(candidate), expected);
+    // Explicit custom tokens always compare exactly, including weak six-digit tokens.
+    if (!tokenIsCustom && isShortDirectToken(expected)) return constantTimeEqual(normalizeShortDirectCandidate(candidate), expected);
     return constantTimeEqual(candidate, expected);
 }
 
@@ -176,6 +191,8 @@ DirectConfig loadDirectConfig() {
     int port = sub.i32("port", int(DirectConfig::kDefaultPort));
     cfg.port = isValidDirectPort(port) ? static_cast<uint16_t>(port) : DirectConfig::kDefaultPort;
     cfg.token = sub.str("token");
+    cfg.allowWeakToken = sub.boolean("allowWeakToken", false);
+    cfg.tokenIsCustom = sub.boolean("tokenIsCustom", !isShortDirectToken(cfg.token));
     return cfg;
 }
 
@@ -184,7 +201,7 @@ bool saveDirectConfig(const DirectConfig& cfg, std::string* err) {
         auto sub = root.addObj("directNetwork");
         sub.set("enabled", cfg.enabled)
            .set("port", cfg.port)
-           .set("token", cfg.token);
+           .set("token", cfg.token).set("allowWeakToken", cfg.allowWeakToken).set("tokenIsCustom", cfg.tokenIsCustom);
     }, err);
 }
 
@@ -351,18 +368,18 @@ std::string directBaseURL(const std::string& ip, uint16_t port) {
     return "http://" + ip + ":" + std::to_string(port);
 }
 
-std::string directShareURL(const std::string& ip, uint16_t port, const std::string& token) {
-    if (isShortDirectToken(token)) {
+std::string directShareURL(const std::string& ip, uint16_t port, const std::string& token, bool tokenIsCustom) {
+    if (!tokenIsCustom && isShortDirectToken(token)) {
         return "http://" + ip + ":" + std::to_string(port) + "/t/" + token;
     }
     return "http://" + ip + ":" + std::to_string(port) + "/?token=" + token;
 }
 
-std::string directQRURL(const std::string& ip, uint16_t port, const std::string& token) {
-    if (isShortDirectToken(token)) {
+std::string directQRURL(const std::string& ip, uint16_t port, const std::string& token, bool tokenIsCustom) {
+    if (!tokenIsCustom && isShortDirectToken(token)) {
         return "HTTP://" + ip + ":" + std::to_string(port) + "/T/" + token;
     }
-    return directShareURL(ip, port, token);
+    return directShareURL(ip, port, token, tokenIsCustom);
 }
 
 void writeDirectStatus(MutJsonVal payload, const DirectConfig& cfg, const std::string& error, bool includeToken) {
@@ -377,15 +394,15 @@ void writeDirectStatus(MutJsonVal payload, const DirectConfig& cfg, const std::s
            .set("label", iface.label)
            .set("url", directBaseURL(iface.address, cfg.port));
         if (includeToken && !cfg.token.empty()) {
-            auto share = directShareURL(iface.address, cfg.port, cfg.token);
+            auto share = directShareURL(iface.address, cfg.port, cfg.token, cfg.tokenIsCustom);
             row.set("shareUrl", share);
-            row.set("qrUrl", directQRURL(iface.address, cfg.port, cfg.token));
+            row.set("qrUrl", directQRURL(iface.address, cfg.port, cfg.token, cfg.tokenIsCustom));
             shareUrls.push_back(std::move(share));
         }
     }
     if (!error.empty()) payload.set("error", error);
     if (includeToken && !cfg.token.empty()) {
-        payload.set("token", cfg.token);
+        payload.set("token", cfg.token).set("allowWeakToken", cfg.allowWeakToken).set("tokenIsCustom", cfg.tokenIsCustom);
         auto urls = payload.addArr("urls");
         for (const auto& u : shareUrls) urls.push(u);
     }

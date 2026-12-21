@@ -62,6 +62,8 @@ typedef struct {
     bool direct_enabled;
     uint16_t direct_port;
     char direct_token[65];
+    bool allow_weak_token;
+    bool token_is_custom;
     bool view_only;
     bool token_editing;
     char token_buf[65];

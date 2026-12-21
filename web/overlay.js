@@ -647,7 +647,7 @@ export function initOverlay({
 
   $('authForm').onsubmit = async (event) => {
     event.preventDefault();
-    const token = $('authToken').value.trim();
+    const token = $('authToken').value;
     if (!token) return;
     $('authSubmit').disabled = true;
     $('authError').hidden = true;

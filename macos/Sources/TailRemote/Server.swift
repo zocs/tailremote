@@ -228,7 +228,7 @@ actor HostHTTPServer {
     }
 
     private func applyDirectConfig(_ config: DirectNetworkConfig) {
-        if !config.enabled || config.token != directConfig.token { directSessions.removeAll() }
+        if !config.enabled || config.token != directConfig.token || config.tokenIsCustom != directConfig.tokenIsCustom { directSessions.removeAll() }
         directConfig = config
     }
 
@@ -370,7 +370,7 @@ actor HostHTTPServer {
                     return rateLimitedResponse(retryAfter: retryAfter)
                 }
                 let matchedToken = directConfig.token
-                if DirectNetworkConfig.tokenMatches(pathToken, expected: matchedToken) {
+                if DirectNetworkConfig.tokenMatches(pathToken, expected: matchedToken, tokenIsCustom: directConfig.tokenIsCustom) {
                     clearAuthFailures(peerIP)
                     return HostResponse(
                         status: 302,
@@ -404,7 +404,7 @@ actor HostHTTPServer {
                 return rateLimitedResponse(retryAfter: retryAfter)
             }
             let matchedToken = directConfig.token
-            if DirectNetworkConfig.tokenMatches(queryToken, expected: matchedToken) {
+            if DirectNetworkConfig.tokenMatches(queryToken, expected: matchedToken, tokenIsCustom: directConfig.tokenIsCustom) {
                 clearAuthFailures(peerIP)
                 let base = await response(to: request, local: false, direct: true, origin: origin, clientIP: peerIP, hostHeader: host, inlineStatus: true)
                 return makeBootstrapResponse(base: base, path: request.path, token: matchedToken)
@@ -549,7 +549,7 @@ actor HostHTTPServer {
             return rateLimitedResponse(retryAfter: retryAfter)
         }
         let candidate = token
-        guard DirectNetworkConfig.tokenMatches(candidate, expected: directConfig.token) else {
+        guard DirectNetworkConfig.tokenMatches(candidate, expected: directConfig.token, tokenIsCustom: directConfig.tokenIsCustom) else {
             recordAuthFailure(peerIP)
             return .error("Incorrect passcode.", status: 401, authRequired: true)
         }

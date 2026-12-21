@@ -24,7 +24,7 @@
 #include <unistd.h>
 
 #ifndef TAILREMOTE_VERSION
-#define TAILREMOTE_VERSION "2.3.3-preview.1"
+#define TAILREMOTE_VERSION "2.3.3-preview.2"
 #endif
 
 static volatile sig_atomic_t g_stop = 0;

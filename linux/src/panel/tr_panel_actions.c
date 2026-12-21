@@ -323,8 +323,8 @@ void tr_panel_cleanup_paste(tr_wl_panel_t *p) {
 }
 
 void tr_panel_action_commit_token_edit(tr_wl_panel_t *p) {
-    if (!tr_settings_is_valid_custom_token(p->state.token_buf)) {
-        tr_panel_show_toast(p, "Token: 8-64 letters, digits, _ or -", 2600);
+    if (!tr_settings_is_valid_token(p->state.token_buf, p->state.allow_weak_token)) {
+        tr_panel_show_toast(p, p->state.allow_weak_token ? "Token: 4-64 characters; digits alone allowed" : "Token: 8-64 characters; digits alone allowed", 2600);
         return;
     }
     char payload[96], err[128] = {0};
@@ -590,6 +590,25 @@ void tr_panel_handle_click(tr_wl_panel_t *p, tr_hit_t hit) {
     case TR_HIT_VIEW_ONLY:
         action_toggle_view_only(p);
         break;
+    case TR_HIT_WEAK_TOKEN: {
+        tr_jb_t body;
+        tr_jb_init(&body, 64);
+        tr_jb_obj_begin(&body);
+        tr_jb_kv_bool(&body, "allowWeakToken", !p->state.allow_weak_token);
+        tr_jb_obj_end(&body);
+        size_t length = 0;
+        char *payload = tr_jb_take(&body, &length);
+        if (!payload) break;
+        char error[192] = {0};
+        if (!tr_panel_post_local_direct(p->state.host_port, payload, &p->state, error, sizeof(error))) {
+            free(payload);
+            tr_panel_show_toast(p, error[0] ? error : "Could not update token policy", 2800);
+            break;
+        }
+        free(payload);
+        tr_panel_invalidate_refresh(p);
+        break;
+    }
     case TR_HIT_DIRECT_TOKEN:
         p->state.token_editing = true;
         p->state.port_editing = false;

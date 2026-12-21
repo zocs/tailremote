@@ -442,7 +442,8 @@ void render(bool forceLayout) {
 
     if (!model.directAddresses.empty()) {
         directAddrIndex = std::clamp(directAddrIndex, 0, int(model.directAddresses.size()) - 1);
-        set(DirAddrCombo, model.directAddresses[directAddrIndex].label);
+        set(DirAddrCombo, model.directAddresses[directAddrIndex].url + L" | " + wide(model.directToken));
+        updateTooltipText(DirAddrCombo, model.directAddresses[directAddrIndex].url + L" | " + wide(model.directToken));
     } else {
         set(DirAddrCombo, L"");
     }

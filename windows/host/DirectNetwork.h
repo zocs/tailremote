@@ -12,6 +12,8 @@ struct DirectConfig {
     bool enabled = false;
     uint16_t port = kDefaultPort;
     std::string token;
+    bool allowWeakToken = false;
+    bool tokenIsCustom = false;
 };
 
 struct DirectInterface {
@@ -22,11 +24,12 @@ struct DirectInterface {
 
 bool isValidDirectPort(int port);
 std::string generateDirectToken(std::string* err = nullptr);
-bool isValidCustomDirectToken(std::string_view token);
+bool isValidCustomDirectToken(std::string_view token, bool allowWeakToken = false);
+bool updateDirectCredential(DirectConfig& cfg, bool allowWeakToken, const std::string* token, bool rotate, std::string* err = nullptr);
 std::string generateDirectCookie();
 bool isShortDirectToken(std::string_view token);
 std::string normalizeShortDirectCandidate(std::string_view candidate);
-bool directTokenMatches(std::string_view candidate, std::string_view expected);
+bool directTokenMatches(std::string_view candidate, std::string_view expected, bool tokenIsCustom = false);
 bool constantTimeEqual(std::string_view a, std::string_view b);
 
 DirectConfig loadDirectConfig();
@@ -43,8 +46,8 @@ std::string resolveDirectHostIP(const std::string& hostHeader,
                                 const std::vector<DirectInterface>& active,
                                 const std::vector<DirectInterface>& linkLocal);
 std::string directBaseURL(const std::string& ip, uint16_t port);
-std::string directShareURL(const std::string& ip, uint16_t port, const std::string& token);
-std::string directQRURL(const std::string& ip, uint16_t port, const std::string& token);
+std::string directShareURL(const std::string& ip, uint16_t port, const std::string& token, bool tokenIsCustom = false);
+std::string directQRURL(const std::string& ip, uint16_t port, const std::string& token, bool tokenIsCustom = false);
 void writeDirectStatus(MutJsonVal out, const DirectConfig& cfg, const std::string& error, bool includeToken);
 MutJsonDoc directStatusDoc(const DirectConfig& cfg, const std::string& error, bool includeToken);
 

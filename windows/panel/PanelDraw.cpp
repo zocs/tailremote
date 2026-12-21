@@ -63,8 +63,14 @@ static void drawControl(int id) {
         COLORREF fill = !enabled ? bg : pressed ? tint : hot ? btnHover : (darkMode ? RGB(42, 46, 54) : card);
         COLORREF edge = !enabled ? line : hot ? muted : line;
         fillRoundRect(0.0f, 0.0f, float(bw), float(bh), pxf(8.0f), fill, edge, 1.0f, 1.0f);
-        drawText(controls[DirAddrCombo].text, fmtRegular.Get(), pxf(10.0f), 0.0f, float(bw) - pxf(28.0f), float(bh),
-                 enabled ? ink : muted);
+        const auto& address = model.directAddresses.empty() ? std::wstring() : model.directAddresses[directAddrIndex].url;
+        const float room = float(bw) - pxf(36.0f);
+        const float tokenWidth = std::min(room * 0.45f, measureTextWidth(wide(model.directToken), fmtRegular.Get()) + pxf(8.0f));
+        const float split = pxf(10.0f) + room - tokenWidth;
+        drawText(address, fmtRegular.Get(), pxf(10.0f), 0.0f, room - tokenWidth - pxf(10.0f), float(bh), enabled ? ink : muted);
+        auto separator = makeBrush(line);
+        rt->DrawLine(D2D1::Point2F(split - pxf(6.0f), pxf(6.0f)), D2D1::Point2F(split - pxf(6.0f), float(bh) - pxf(6.0f)), separator.Get(), 1.0f);
+        drawText(wide(model.directToken), fmtRegular.Get(), split, 0.0f, tokenWidth, float(bh), enabled ? accent : muted);
         // Subtle downward chevron on right
         auto br = makeBrush(muted);
         auto st = roundStroke();

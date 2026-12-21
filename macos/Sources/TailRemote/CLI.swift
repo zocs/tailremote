@@ -315,6 +315,7 @@ enum TailRemoteCLI {
             }
             if rotateToken || (cfg.enabled && cfg.token.isEmpty) {
                 cfg.token = DirectNetworkConfig.generateToken()
+                cfg.tokenIsCustom = false
             }
             do {
                 try SettingsStore.saveDirectNetwork(cfg)
@@ -323,7 +324,7 @@ enum TailRemoteCLI {
             }
             var urls: [String] = []
             for iface in DirectNetwork.interfaces() {
-                urls.append(DirectNetwork.shareURL(ip: iface.address, port: cfg.port, token: cfg.token))
+                urls.append(DirectNetwork.shareURL(ip: iface.address, port: cfg.port, token: cfg.token, tokenIsCustom: cfg.tokenIsCustom))
             }
             let state = cfg.enabled ? "enabled" : "disabled"
             outKV("Direct:   ", state + " (port " + String(cfg.port) + "; starts on next `tailremote start`)")

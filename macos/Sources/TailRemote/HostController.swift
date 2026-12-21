@@ -102,7 +102,7 @@ final class HostController {
     }
 
     @inline(never)
-    private func buildNextDirectConfig(enabled: Bool?, port: UInt16?, rotateToken: Bool, token: String?) throws -> DirectNetworkConfig {
+    private func buildNextDirectConfig(enabled: Bool?, port: UInt16?, rotateToken: Bool, token: String?, allowWeakToken: Bool?) throws -> DirectNetworkConfig {
         var next = directConfig
         if let enabled { next.enabled = enabled }
         if let port {
@@ -111,15 +111,7 @@ final class HostController {
             }
             next.port = port
         }
-        if let token {
-            guard DirectNetworkConfig.isCustomToken(token), !rotateToken else {
-                throw PlatformError("Token must be 8-64 ASCII letters, digits, underscores or hyphens; choose token or rotateToken.", status: 400)
-            }
-            next.token = token
-        }
-        if rotateToken || (next.enabled && next.token.isEmpty) {
-            next.token = DirectNetworkConfig.generateToken()
-        }
+        next = try next.updatingToken(allowWeakToken: allowWeakToken, token: token, rotateToken: rotateToken)
         return next
     }
 
@@ -128,6 +120,7 @@ final class HostController {
         port: UInt16? = nil,
         rotateToken: Bool = false,
         token: String? = nil,
+        allowWeakToken: Bool? = nil,
         completion: @escaping @MainActor (Result<DirectNetworkConfig, Error>) -> Void
     ) {
         if directUpdating {
@@ -136,12 +129,12 @@ final class HostController {
                     completion(.failure(PlatformError("Host unavailable.", status: 500)))
                     return
                 }
-                self.runUpdateDirect(enabled: enabled, port: port, rotateToken: rotateToken, token: token, completion: completion)
+                self.runUpdateDirect(enabled: enabled, port: port, rotateToken: rotateToken, token: token, allowWeakToken: allowWeakToken, completion: completion)
             }
             return
         }
         directUpdating = true
-        runUpdateDirect(enabled: enabled, port: port, rotateToken: rotateToken, token: token, completion: completion)
+        runUpdateDirect(enabled: enabled, port: port, rotateToken: rotateToken, token: token, allowWeakToken: allowWeakToken, completion: completion)
     }
 
     private func finishDirectUpdate() {
@@ -158,11 +151,12 @@ final class HostController {
         port: UInt16?,
         rotateToken: Bool,
         token: String?,
+        allowWeakToken: Bool?,
         completion: @escaping @MainActor (Result<DirectNetworkConfig, Error>) -> Void
     ) {
         let next: DirectNetworkConfig
         do {
-            next = try buildNextDirectConfig(enabled: enabled, port: port, rotateToken: rotateToken, token: token)
+            next = try buildNextDirectConfig(enabled: enabled, port: port, rotateToken: rotateToken, token: token, allowWeakToken: allowWeakToken)
         } catch {
             directError = error.localizedDescription
             finishDirectUpdate()
@@ -182,7 +176,7 @@ final class HostController {
             }
             do {
                 try SettingsStore.saveDirectNetwork(next)
-                if !next.enabled || next.token != self.directConfig.token {
+                if !next.enabled || next.token != self.directConfig.token || next.tokenIsCustom != self.directConfig.tokenIsCustom {
                     self.media.endDirectViewers()
                 }
                 self.directListening = next.enabled
@@ -221,8 +215,8 @@ final class HostController {
                 "url": DirectNetwork.baseURL(ip: iface.address, port: directConfig.port)
             ]
             if includeToken && !directConfig.token.isEmpty {
-                row["shareUrl"] = DirectNetwork.shareURL(ip: iface.address, port: directConfig.port, token: directConfig.token)
-                row["qrUrl"] = DirectNetwork.qrURL(ip: iface.address, port: directConfig.port, token: directConfig.token)
+                row["shareUrl"] = DirectNetwork.shareURL(ip: iface.address, port: directConfig.port, token: directConfig.token, tokenIsCustom: directConfig.tokenIsCustom)
+                row["qrUrl"] = DirectNetwork.qrURL(ip: iface.address, port: directConfig.port, token: directConfig.token, tokenIsCustom: directConfig.tokenIsCustom)
             }
             return row
         }
@@ -233,9 +227,13 @@ final class HostController {
             "addresses": addresses
         ]
         if let directError { payload["error"] = directError }
+        if includeToken {
+            payload["allowWeakToken"] = directConfig.allowWeakToken
+            payload["tokenIsCustom"] = directConfig.tokenIsCustom
+        }
         if includeToken && !directConfig.token.isEmpty {
             payload["token"] = directConfig.token
-            payload["urls"] = ifaces.map { DirectNetwork.shareURL(ip: $0.address, port: directConfig.port, token: directConfig.token) }
+            payload["urls"] = ifaces.map { DirectNetwork.shareURL(ip: $0.address, port: directConfig.port, token: directConfig.token, tokenIsCustom: directConfig.tokenIsCustom) }
         }
         return payload
     }
@@ -395,7 +393,7 @@ final class HostController {
     }
 
     @inline(never)
-    private func parseDirectPost(_ req: HostRequest) throws -> (enabled: Bool?, port: UInt16?, rotateToken: Bool, token: String?) {
+    private func parseDirectPost(_ req: HostRequest) throws -> (enabled: Bool?, port: UInt16?, rotateToken: Bool, token: String?, allowWeakToken: Bool?) {
         guard req.local else { throw PlatformError("Local access required.", status: 403) }
         let body = try JSONObject.decode(req.body)
         let enabled = try JSONObject.optBool(body, "enabled")
@@ -407,7 +405,7 @@ final class HostController {
             }
             portValue = UInt16(p)
         }
-        return (enabled, portValue, rotateToken, try JSONObject.optString(body, "token"))
+        return (enabled, portValue, rotateToken, try JSONObject.optString(body, "token"), try JSONObject.optBool(body, "allowWeakToken"))
     }
 
     private struct ParsedOffer {
@@ -774,7 +772,7 @@ final class HostController {
             case ("POST", "/api/direct"):
                 let parsed = try parseDirectPost(req)
                 _ = try await withCheckedThrowingContinuation { (cont: CheckedContinuation<DirectNetworkConfig, Error>) in
-                    updateDirect(enabled: parsed.enabled, port: parsed.port, rotateToken: parsed.rotateToken, token: parsed.token) { cont.resume(with: $0) }
+                    updateDirect(enabled: parsed.enabled, port: parsed.port, rotateToken: parsed.rotateToken, token: parsed.token, allowWeakToken: parsed.allowWeakToken) { cont.resume(with: $0) }
                 }
                 response = directStatusPayload(includeToken: true)
             case ("POST", "/api/offer"):

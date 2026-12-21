@@ -233,10 +233,11 @@ void tr_panel_compute_layout(int w, int h, const tr_panel_state_t *st, tr_layout
         share_h = st->direct_enabled ? (67.0 + pad + qr_sz + pad) : 72.0;
     }
     double controls_y = share_y + share_h;
-    share_h += 36.0;
+    share_h += st && st->share_tab == TR_TAB_DIRECT ? 68.0 : 36.0;
     l->share_card = (tr_rect_t){ m, share_y, cw, share_h };
-    l->direct_token = (tr_rect_t){ m + pad, controls_y, cw - 2.0 * pad - 136.0, 26.0 };
-    l->view_only = (tr_rect_t){ m + cw - pad - 128.0, controls_y, 128.0, 26.0 };
+    l->direct_token = (tr_rect_t){ m + pad, controls_y, cw - 2.0 * pad, 26.0 };
+    l->view_only = (tr_rect_t){ m + cw - pad - 128.0, controls_y + (st && st->share_tab == TR_TAB_DIRECT ? 30.0 : 0.0), 128.0, 26.0 };
+    l->weak_token = (tr_rect_t){ m + pad, controls_y + 30.0, cw - 2.0 * pad - 136.0, 26.0 };
 
     /* Tailscale Share Card controls */
     l->qr_badge = (tr_rect_t){
@@ -380,6 +381,7 @@ tr_hit_t tr_panel_hit_test(const tr_layout_t *l, const tr_panel_state_t *st,
     if (rect_contains(l->view_only, x, y)) { h.kind = TR_HIT_VIEW_ONLY; return h; }
     if (st->share_tab == TR_TAB_DIRECT) {
         if (rect_contains(l->direct_token, x, y)) { h.kind = TR_HIT_DIRECT_TOKEN; return h; }
+        if (rect_contains(l->weak_token, x, y)) { h.kind = TR_HIT_WEAK_TOKEN; return h; }
         if (rect_contains(l->connect_url, x, y)) { h.kind = TR_HIT_CONNECT_URL; return h; }
         if (rect_contains(l->connect_btn, x, y)) { h.kind = TR_HIT_CONNECT; return h; }
         if (rect_contains(l->peers_card, x, y)) return h;

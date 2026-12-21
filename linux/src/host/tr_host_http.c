@@ -86,14 +86,14 @@ bool tr_host_request_can_control(tr_host_t *host, const tailhttp_req_t *req, boo
 }
 
 static bool mint_auth_cookie(tr_host_t *host, const tailhttp_req_t *req,
-                             const char *expected_token, char cookie[65]) {
+                             const char *expected_token, bool custom_mode, char cookie[65]) {
     if (!tr_host_generate_random_hex(cookie, 32)) return false;
     char existing[65] = {0};
     (void)tailhttp_cookie(req, "tr_auth", existing, sizeof(existing));
     bool stored = false;
     uint64_t now = tr_host_now_ms();
     pthread_mutex_lock(&host->mu);
-    if (tailhttp_const_time_eq(expected_token, host->direct_token)) {
+    if (custom_mode == host->token_is_custom && tailhttp_const_time_eq(expected_token, host->direct_token)) {
         for (int i = 0; i < TR_MAX_AUTH_TRACK; ++i) {
             if (host->auth_cookie_expires_ms[i] > now && host->auth_cookies[i][0] &&
                 tailhttp_const_time_eq(existing, host->auth_cookies[i])) {
@@ -280,13 +280,16 @@ static void handle_direct_control(tr_host_t *host, tailhttp_conn_t *conn, const 
     const tr_jv_t *token_value = tr_jv_get(body, "token");
     const char *custom = tr_jv_str(token_value, NULL);
     bool has_token = token_value != NULL;
+    const tr_jv_t *weak_value = tr_jv_get(body, "allowWeakToken");
+    bool has_weak = weak_value != NULL;
+    bool requested_weak = tr_jv_bool(weak_value, false);
     char custom_token[65] = {0};
-    bool token_ok = !has_token || (custom && token_value->u.str.len == strlen(custom) && tr_settings_is_valid_custom_token(custom) && !want_rotate);
+    bool token_ok = !has_token || (custom && token_value->u.str.len == strlen(custom) && tr_settings_is_valid_token(custom, true) && !want_rotate);
     if (token_ok && custom) snprintf(custom_token, sizeof(custom_token), "%s", custom);
-    bool body_ok = tr_jv_is_obj(body) && (!has_enabled || tr_jv_is_bool(en_val));
+    bool body_ok = tr_jv_is_obj(body) && (!has_enabled || tr_jv_is_bool(en_val)) && (!has_weak || tr_jv_is_bool(weak_value));
     tr_json_free(body);
     if (!body_ok || !token_ok) {
-        tailhttp_send_error(conn, 400, "Token must be 8-64 ASCII letters, digits, underscore or hyphen; choose token or rotateToken", NULL, false);
+        tailhttp_send_error(conn, 400, "Supply a boolean allowWeakToken and a valid token; choose token or rotateToken", NULL, false);
         return;
     }
 
@@ -305,10 +308,18 @@ static void handle_direct_control(tr_host_t *host, tailhttp_conn_t *conn, const 
     uint16_t prev_port = host->direct_port ? host->direct_port : TR_DIRECT_DEFAULT_PORT;
     char cand_tok[65];
     snprintf(cand_tok, sizeof(cand_tok), "%s", host->direct_token);
+    bool allow_weak = has_weak ? requested_weak : host->allow_weak_token;
+    bool custom_mode = has_token ? true : want_rotate ? false : host->token_is_custom;
+    bool mode_changed = custom_mode != host->token_is_custom;
     pthread_mutex_unlock(&host->mu);
 
     bool token_changed = has_token && strcmp(cand_tok, custom_token) != 0;
     if (has_token) snprintf(cand_tok, sizeof(cand_tok), "%s", custom_token);
+    if (!want_rotate && !tr_settings_token_policy_valid(cand_tok, custom_mode, allow_weak)) {
+        pthread_mutex_unlock(&host->direct_ctrl_mu);
+        tailhttp_send_error(conn, 400, "Token requires at least 8 characters, or enable Allow weak password for at least 4; replace or rotate a short token before disabling", NULL, false);
+        return;
+    }
     if (want_rotate) {
         if (tr_host_generate_direct_token(cand_tok, sizeof(cand_tok)) != 0) {
             pthread_mutex_unlock(&host->direct_ctrl_mu);
@@ -345,6 +356,8 @@ static void handle_direct_control(tr_host_t *host, tailhttp_conn_t *conn, const 
         ds.enabled = next_enabled;
         ds.port = target_port;
         snprintf(ds.token, sizeof(ds.token), "%s", cand_tok);
+        ds.allow_weak_token = allow_weak;
+        ds.token_is_custom = custom_mode;
         if (!tr_settings_save_direct(&ds)) {
             if (new_srv) {
                 tailhttp_stop(new_srv);
@@ -363,6 +376,8 @@ static void handle_direct_control(tr_host_t *host, tailhttp_conn_t *conn, const 
 
     pthread_mutex_lock(&host->mu);
     snprintf(host->direct_token, sizeof(host->direct_token), "%s", cand_tok);
+    host->allow_weak_token = allow_weak;
+    host->token_is_custom = custom_mode;
     if (!direct_mode) {
         if (new_srv) {
             to_stop = host->direct_http;
@@ -375,7 +390,7 @@ static void handle_direct_control(tr_host_t *host, tailhttp_conn_t *conn, const 
         host->direct_want_enabled = next_enabled;
         host->direct_error[0] = '\0';
     }
-    if (want_rotate || token_changed || port_changed || (has_enabled && !want_enabled)) {
+    if (want_rotate || token_changed || mode_changed || port_changed || (has_enabled && !want_enabled)) {
         auth_clear_all_failures_locked(host);
         host->direct_auth_gen++;
         memset(host->auth_cookies, 0, sizeof(host->auth_cookies));
@@ -418,6 +433,8 @@ static void handle_direct_control(tr_host_t *host, tailhttp_conn_t *conn, const 
     tr_jb_kv_bool(&jb, "enabled", enabled);
     tr_jb_kv_uint(&jb, "port", port);
     tr_jb_kv_str(&jb, "token", cand_tok);
+    tr_jb_kv_bool(&jb, "allowWeakToken", allow_weak);
+    tr_jb_kv_bool(&jb, "tokenIsCustom", custom_mode);
     tr_jb_obj_end(&jb);
     size_t jlen = 0;
     char *json = tr_jb_take(&jb, &jlen);
@@ -501,10 +518,11 @@ static void host_handle_request(tr_host_t *host, tailhttp_conn_t *conn,
                 char cur_tok[65] = {0};
                 pthread_mutex_lock(&host->mu);
                 snprintf(cur_tok, sizeof(cur_tok), "%s", host->direct_token);
+                bool custom_mode = host->token_is_custom;
                 pthread_mutex_unlock(&host->mu);
-                if (tr_host_direct_token_matches(ptok, cur_tok)) {
+                if (tr_host_direct_token_matches_mode(ptok, cur_tok, custom_mode)) {
                     char cookie[65];
-                    if (!mint_auth_cookie(host, req, cur_tok, cookie)) {
+                    if (!mint_auth_cookie(host, req, cur_tok, custom_mode, cookie)) {
                         tailhttp_send_error(conn, 503, "Authentication session limit reached", NULL, false);
                         return;
                     }
@@ -538,10 +556,11 @@ static void host_handle_request(tr_host_t *host, tailhttp_conn_t *conn,
             char cur_tok[65] = {0};
             pthread_mutex_lock(&host->mu);
             snprintf(cur_tok, sizeof(cur_tok), "%s", host->direct_token);
+            bool custom_mode = host->token_is_custom;
             pthread_mutex_unlock(&host->mu);
-            if (tr_host_direct_token_matches(qtok, cur_tok)) {
+            if (tr_host_direct_token_matches_mode(qtok, cur_tok, custom_mode)) {
                 char cookie[65];
-                if (!mint_auth_cookie(host, req, cur_tok, cookie)) {
+                if (!mint_auth_cookie(host, req, cur_tok, custom_mode, cookie)) {
                     tailhttp_send_error(conn, 503, "Authentication session limit reached", NULL, false);
                     return;
                 }
@@ -569,8 +588,9 @@ static void host_handle_request(tr_host_t *host, tailhttp_conn_t *conn,
             char cur_tok[65] = {0};
             pthread_mutex_lock(&host->mu);
             snprintf(cur_tok, sizeof(cur_tok), "%s", host->direct_token);
+            bool custom_mode = host->token_is_custom;
             pthread_mutex_unlock(&host->mu);
-            bool valid = tr_host_direct_token_matches(tok, cur_tok);
+            bool valid = tr_host_direct_token_matches_mode(tok, cur_tok, custom_mode);
             tr_json_free(body);
             if (!valid) {
                 auth_record_failure(host, req->peer_ip);
@@ -578,7 +598,7 @@ static void host_handle_request(tr_host_t *host, tailhttp_conn_t *conn,
                 return;
             }
             char cookie[65];
-            if (!mint_auth_cookie(host, req, cur_tok, cookie)) {
+            if (!mint_auth_cookie(host, req, cur_tok, custom_mode, cookie)) {
                 tailhttp_send_error(conn, 503, "Authentication session limit reached", NULL, false);
                 return;
             }

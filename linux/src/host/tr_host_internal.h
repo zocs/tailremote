@@ -95,6 +95,8 @@ struct tr_host {
     char hostname[128];
     const char *device_type;
     char direct_token[65];
+    bool allow_weak_token;
+    bool token_is_custom;
     char auth_cookies[TR_MAX_AUTH_TRACK][65];
     uint64_t auth_cookie_expires_ms[TR_MAX_AUTH_TRACK];
     atomic_bool view_only;
@@ -146,8 +148,11 @@ bool tr_host_generate_random_hex(char *out, size_t nbytes);
 int tr_host_generate_direct_token(char *out, size_t cap);
 bool tr_host_is_short_direct_token(const char *token);
 bool tr_host_direct_token_matches(const char *candidate, const char *expected);
+bool tr_host_direct_token_matches_mode(const char *candidate, const char *expected, bool custom);
 void tr_host_format_direct_share_url(const char *ip, uint16_t port, const char *token,
                                      char *out, size_t cap);
+void tr_host_format_direct_share_url_mode(const char *ip, uint16_t port, const char *token,
+                                         bool custom, char *out, size_t cap);
 void tr_host_refresh_idle_inhibit_locked(tr_host_t *host);
 void tr_host_sync_sleep_inhibit(tr_host_t *host);
 bool tr_host_detach_session_locked(tr_host_t *host, tr_session_t *s);

@@ -8,15 +8,19 @@ struct DirectNetworkConfig: Equatable, Sendable {
     var enabled: Bool = false
     var port: UInt16 = defaultPort
     var token: String = ""
+    var allowWeakToken: Bool = false
+    var tokenIsCustom: Bool = false
 
     var dictionary: [String: Any] {
-        ["enabled": enabled, "port": Int(port), "token": token]
+        ["enabled": enabled, "port": Int(port), "token": token, "allowWeakToken": allowWeakToken, "tokenIsCustom": tokenIsCustom]
     }
 
-    init(enabled: Bool = false, port: UInt16 = defaultPort, token: String = "") {
+    init(enabled: Bool = false, port: UInt16 = defaultPort, token: String = "", allowWeakToken: Bool = false, tokenIsCustom: Bool? = nil) {
         self.enabled = enabled
         self.port = port
         self.token = token
+        self.allowWeakToken = allowWeakToken
+        self.tokenIsCustom = tokenIsCustom ?? !Self.isShortToken(token)
     }
 
     init?(dictionary dict: [String: Any]) {
@@ -26,6 +30,8 @@ struct DirectNetworkConfig: Equatable, Sendable {
         self.enabled = enabled
         self.port = UInt16(port)
         self.token = token
+        self.allowWeakToken = JSONObject.bool(dict, "allowWeakToken") ?? false
+        self.tokenIsCustom = JSONObject.bool(dict, "tokenIsCustom") ?? !Self.isShortToken(token)
     }
 
     private static let crockfordAlphabet = Array("0123456789ABCDEFGHJKMNPQRSTVWXYZ".utf8)
@@ -42,9 +48,9 @@ struct DirectNetworkConfig: Equatable, Sendable {
         return String(decoding: chars, as: UTF8.self)
     }
 
-    static func isCustomToken(_ token: String) -> Bool {
+    static func isCustomToken(_ token: String, allowWeakToken: Bool = false) -> Bool {
         let bytes = Array(token.utf8)
-        return (8...64).contains(bytes.count) && bytes.allSatisfy {
+        return ((allowWeakToken ? 4 : 8)...64).contains(bytes.count) && bytes.allSatisfy {
             (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0) || $0 == 95 || $0 == 45
         }
     }
@@ -74,11 +80,36 @@ struct DirectNetworkConfig: Equatable, Sendable {
         return String(decoding: out, as: UTF8.self)
     }
 
-    static func tokenMatches(_ candidate: String, expected: String) -> Bool {
-        if isShortToken(expected) {
+    static func tokenMatches(_ candidate: String, expected: String, tokenIsCustom: Bool? = nil) -> Bool {
+        if !(tokenIsCustom ?? !isShortToken(expected)) && isShortToken(expected) {
             return constantTimeEqual(normalizeShortCandidate(candidate), expected)
         }
         return constantTimeEqual(candidate, expected)
+    }
+
+    // Validate the complete proposed token policy before changing any persisted state.
+    func updatingToken(allowWeakToken: Bool?, token: String?, rotateToken: Bool) throws -> Self {
+        var next = self
+        if let allowWeakToken { next.allowWeakToken = allowWeakToken }
+        if let token {
+            guard !rotateToken else {
+                throw PlatformError("Choose token or rotateToken, not both.", status: 400)
+            }
+            guard Self.isCustomToken(token, allowWeakToken: next.allowWeakToken) else {
+                let minimum = next.allowWeakToken ? 4 : 8
+                throw PlatformError("Token must be \(minimum)-64 ASCII letters, digits, underscores or hyphens.", status: 400)
+            }
+            next.token = token
+            next.tokenIsCustom = true
+        }
+        if rotateToken || (next.enabled && next.token.isEmpty) {
+            next.token = Self.generateToken()
+            next.tokenIsCustom = false
+        }
+        if !next.allowWeakToken && next.tokenIsCustom && !next.token.isEmpty && next.token.utf8.count < 8 {
+            throw PlatformError("Cannot disable weak passwords while the custom token has fewer than 8 characters. Supply a replacement of at least 8 characters or rotate the token.", status: 400)
+        }
+        return next
     }
 
     static func constantTimeEqual(_ a: String, _ b: String) -> Bool {
@@ -228,18 +259,18 @@ enum DirectNetwork {
         return (sortedActive, sortedLinkLocal)
     }
 
-    static func shareURL(ip: String, port: UInt16, token: String) -> String {
-        if DirectNetworkConfig.isShortToken(token) {
+    static func shareURL(ip: String, port: UInt16, token: String, tokenIsCustom: Bool = false) -> String {
+        if !tokenIsCustom && DirectNetworkConfig.isShortToken(token) {
             return "http://\(ip):\(port)/t/\(token)"
         }
         return "http://\(ip):\(port)/?token=\(token)"
     }
 
-    static func qrURL(ip: String, port: UInt16, token: String) -> String {
-        if DirectNetworkConfig.isShortToken(token) {
+    static func qrURL(ip: String, port: UInt16, token: String, tokenIsCustom: Bool = false) -> String {
+        if !tokenIsCustom && DirectNetworkConfig.isShortToken(token) {
             return "HTTP://\(ip):\(port)/T/\(token)"
         }
-        return shareURL(ip: ip, port: port, token: token)
+        return shareURL(ip: ip, port: port, token: token, tokenIsCustom: tokenIsCustom)
     }
 
     static func baseURL(ip: String, port: UInt16) -> String {

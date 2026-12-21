@@ -279,7 +279,7 @@ DirectAuthResult attemptDirectTokenAuth(std::mutex& mutex, const DirectConfig& d
     std::lock_guard lock(mutex);
     retryAfterOut = rateLimitRetryAfterLocked(authFailures, peer, now);
     if (retryAfterOut > 0) return DirectAuthResult::RateLimited;
-    if (directCfg.enabled && directTokenMatches(candidate, directCfg.token)) {
+    if (directCfg.enabled && directTokenMatches(candidate, directCfg.token, directCfg.tokenIsCustom)) {
         clearAuthFailuresLocked(authFailures, peer);
         matchedTokenOut = generateDirectCookie();
         if (matchedTokenOut.empty()) return DirectAuthResult::Wrong;

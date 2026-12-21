@@ -110,6 +110,22 @@ static void test_local_key_persistence_and_guards(void) {
 }
 
 static void test_sharing_settings(void) {
+    assert(!tr_settings_is_valid_token("1234", false));
+    assert(tr_settings_is_valid_token("1234", true));
+    assert(tr_settings_is_valid_token("aaaa", true));
+    assert(!tr_settings_is_valid_token("123", true));
+    assert(tr_settings_is_valid_token("12345678", false));
+    assert(!tr_settings_token_policy_valid("1234", true, false));
+    assert(tr_settings_token_policy_valid("1234", true, true));
+    assert(tr_settings_token_policy_valid("ABC123", false, false));
+    assert(tr_settings_is_generated_token("ABC123"));
+    assert(!tr_settings_is_generated_token("abcd12"));
+    assert(tr_settings_token_matches("123456", "123456", true));
+    assert(!tr_settings_token_matches("123-456", "123456", true));
+    assert(!tr_settings_token_matches(" 123456", "123456", true));
+    assert(!tr_settings_token_matches("abc123", "ABC123", true));
+    assert(tr_settings_token_matches("abc-123", "ABC123", false));
+    assert(tr_settings_token_matches("1234", "1234", true));
     assert(tr_settings_is_valid_custom_token("Abcd_123-Token"));
     assert(!tr_settings_is_valid_custom_token("1234567"));
     assert(!tr_settings_is_valid_custom_token("12345678 "));
@@ -129,6 +145,7 @@ static void test_sharing_settings(void) {
     tr_direct_settings_t direct;
     tr_settings_load_direct(&direct);
     assert(direct.enabled && direct.port == TR_DIRECT_DEFAULT_PORT);
+    assert(!direct.allow_weak_token);
     assert(tr_settings_load_share_tab_is_direct());
     assert(!tr_settings_load_view_only());
     assert(tr_settings_save_view_only(true));
@@ -136,6 +153,8 @@ static void test_sharing_settings(void) {
     assert(tr_settings_save_share_tab_is_direct(false));
     assert(tr_settings_load_view_only());
     snprintf(direct.token, sizeof(direct.token), "%s", "Abcd_123-Token");
+    direct.allow_weak_token = true;
+    direct.token_is_custom = true;
     direct.enabled = false;
     assert(tr_settings_save_direct(&direct));
     assert(!tr_settings_load_share_tab_is_direct());
@@ -143,6 +162,7 @@ static void test_sharing_settings(void) {
     assert(tr_settings_save_view_only(false));
     tr_settings_load_direct(&direct);
     assert(!direct.enabled && strcmp(direct.token, "Abcd_123-Token") == 0);
+    assert(direct.allow_weak_token && direct.token_is_custom);
     assert(!tr_settings_load_share_tab_is_direct());
     assert(!tr_settings_load_view_only());
     unlink(path);

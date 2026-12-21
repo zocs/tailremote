@@ -321,6 +321,32 @@ class HTTPContract(unittest.TestCase):
         self.assertEqual(self.post('/api/auth',json.dumps({'token':' '+custom+' '}).encode(),headers={'Origin':f'http://127.0.0.1:{p}'},port=p)[0],401)
         cookie=self.authenticate(p,custom)
         self.assertEqual(self.request('/api/status',headers={'Cookie':cookie},port=p)[0],200)
+    def test_direct_weak_token_option(self):
+        p, token = self.enable()
+        rejected = self.post('/api/direct', json.dumps({'token':'1234'}).encode())
+        self.assertEqual(rejected[0], 400)
+        cfg = self.direct(p, allowWeakToken=True, token='1234')
+        self.assertTrue(cfg['allowWeakToken']); self.assertTrue(cfg['tokenIsCustom'])
+        cookie = self.authenticate(p, '1234')
+        self.assertEqual(self.request('/api/status', headers={'Cookie':cookie}, port=p)[0], 200)
+        for payload in [{'allowWeakToken':False}, {'allowWeakToken':True,'token':'123'}, {'allowWeakToken':'true','token':'1234'}]:
+            self.assertEqual(self.post('/api/direct', json.dumps(payload).encode())[0], 400)
+        self.assertEqual(self.request('/api/status', headers={'Cookie':cookie}, port=p)[0], 200)
+        cfg = self.direct(p, allowWeakToken=False, token='12345678')
+        self.assertFalse(cfg['allowWeakToken'])
+        self.assertEqual(self.request('/api/status', headers={'Cookie':cookie}, port=p)[0], 401)
+        self.authenticate(p, '12345678')
+        cfg = self.direct(p, allowWeakToken=True, token='123456')
+        self.assertTrue(cfg['tokenIsCustom'])
+        origin = f'http://127.0.0.1:{p}'
+        self.assertEqual(self.post('/api/auth', json.dumps({'token':'123-456'}).encode(), headers={'Origin':origin}, port=p)[0],401)
+        self.authenticate(p, '123456')
+        cfg = self.direct(p, allowWeakToken=False, token='12345678')
+        cookie = self.authenticate(p, '12345678')
+        self.assertEqual(self.post('/api/direct', json.dumps({'allowWeakToken':True}).encode())[0], 200)
+        self.assertEqual(self.request('/api/status', headers={'Cookie':cookie}, port=p)[0], 200)
+        cfg = self.direct(p, allowWeakToken=False, rotateToken=True)
+        self.assertFalse(cfg['allowWeakToken']); self.assertFalse(cfg['tokenIsCustom'])
     def test_direct_rate_limit_peer_ip(self):
         p,token=self.enable()
         for i in range(6):

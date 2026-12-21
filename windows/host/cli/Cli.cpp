@@ -247,7 +247,7 @@ int runDirect(const std::vector<std::string>& args) {
             if (!ifaces.empty()) {
                 std::fputs("URLs:\n", stdout);
                 for (const auto& iface : ifaces) {
-                    auto u = directShareURL(iface.address, cfg.port, cfg.token);
+                    auto u = directShareURL(iface.address, cfg.port, cfg.token, cfg.tokenIsCustom);
                     std::fprintf(stdout, "  - %s\n", u.c_str());
                 }
             }

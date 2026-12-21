@@ -122,34 +122,27 @@ bool tr_host_is_short_direct_token(const char *token) {
     return true;
 }
 
-bool tr_host_direct_token_matches(const char *candidate, const char *expected) {
-    if (!candidate || !expected || !expected[0]) return false;
-    if (!tr_host_is_short_direct_token(expected)) {
-        return tailhttp_const_time_eq(candidate, expected);
-    }
-    char norm[64];
-    size_t n = 0;
-    for (const unsigned char *p = (const unsigned char *)candidate; *p; ++p) {
-        unsigned char c = *p;
-        if (c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '-') continue;
-        if (c >= 'a' && c <= 'z') c = (unsigned char)(c - 32);
-        if (c == 'O') c = '0';
-        else if (c == 'I' || c == 'L') c = '1';
-        if (n + 1 >= sizeof(norm)) return false;
-        norm[n++] = (char)c;
-    }
-    norm[n] = '\0';
-    return tailhttp_const_time_eq(norm, expected);
+bool tr_host_direct_token_matches_mode(const char *candidate, const char *expected, bool custom) {
+    return tr_settings_token_matches(candidate, expected, custom);
 }
 
-void tr_host_format_direct_share_url(const char *ip, uint16_t port, const char *token,
-                                     char *out, size_t cap) {
+bool tr_host_direct_token_matches(const char *candidate, const char *expected) {
+    return tr_host_direct_token_matches_mode(candidate, expected, false);
+}
+
+void tr_host_format_direct_share_url_mode(const char *ip, uint16_t port, const char *token,
+                                         bool custom, char *out, size_t cap) {
     if (!out || cap == 0) return;
-    if (tr_host_is_short_direct_token(token)) {
+    if (!custom && tr_host_is_short_direct_token(token)) {
         snprintf(out, cap, "http://%s:%u/t/%s", ip, (unsigned)port, token);
     } else {
         snprintf(out, cap, "http://%s:%u/?token=%s", ip, (unsigned)port, token);
     }
+}
+
+void tr_host_format_direct_share_url(const char *ip, uint16_t port, const char *token,
+                                     char *out, size_t cap) {
+    tr_host_format_direct_share_url_mode(ip, port, token, false, out, cap);
 }
 
 bool tr_host_generate_random_hex(char *out, size_t nbytes) {
@@ -497,6 +490,8 @@ tr_host_t *tr_host_create(const tr_host_config_t *cfg) {
         tr_direct_settings_t ds;
         tr_settings_load_direct(&ds);
         host->direct_want_enabled = ds.enabled;
+        host->allow_weak_token = ds.allow_weak_token;
+        host->token_is_custom = ds.token_is_custom;
         if (tr_settings_is_valid_direct_port((int)ds.port, cfg->port)) {
             host->direct_port = ds.port;
         }
@@ -506,6 +501,7 @@ tr_host_t *tr_host_create(const tr_host_config_t *cfg) {
     }
     if (cfg->direct_token && cfg->direct_token[0]) {
         snprintf(host->direct_token, sizeof(host->direct_token), "%s", cfg->direct_token);
+        host->token_is_custom = !tr_host_is_short_direct_token(cfg->direct_token);
     } else if (!host->direct_token[0]) {
         if (tr_host_generate_direct_token(host->direct_token, sizeof(host->direct_token)) != 0) {
             free(host);
@@ -516,6 +512,8 @@ tr_host_t *tr_host_create(const tr_host_config_t *cfg) {
     if (!cfg->direct_mode) {
         tr_direct_settings_t settings = { .enabled = host->direct_want_enabled, .port = host->direct_port };
         snprintf(settings.token, sizeof(settings.token), "%s", host->direct_token);
+        settings.allow_weak_token = host->allow_weak_token;
+        settings.token_is_custom = host->token_is_custom;
         if (!tr_settings_save_direct(&settings)) { free(host); return NULL; }
     }
 
@@ -598,8 +596,8 @@ int tr_host_start(tr_host_t *host) {
     if (host->cfg.direct_mode) {
         char ips[4][64];
         size_t n = tr_tailscale_local_ipv4s(ips, 4);
-        tr_host_format_direct_share_url(n > 0 ? ips[0] : "127.0.0.1", bound_port,
-                                        host->direct_token, host->url, sizeof(host->url));
+        tr_host_format_direct_share_url_mode(n > 0 ? ips[0] : "127.0.0.1", bound_port,
+                                        host->direct_token, host->token_is_custom, host->url, sizeof(host->url));
     } else if (host->ts.running && host->ts.url[0] && !host->cfg.no_serve) {
         char serr[256] = {0};
         if (tr_tailscale_serve_start(bound_port, host->cfg.https_port, serr, sizeof(serr)) == 0) {

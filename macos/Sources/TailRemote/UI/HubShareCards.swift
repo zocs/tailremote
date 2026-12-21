@@ -410,8 +410,15 @@ final class DirectShareCard: NSObject {
     var onCopyLink: (() -> Void)?
     var onRotateToken: (() -> Void)?
     var onCustomToken: ((String) -> Void)?
+    var onAllowWeakToken: ((Bool) -> Void)?
     private let customTokenField = NSTextField()
     private let customTokenButton = ModernButton(variant: .secondary, compact: true, title: "Set token")
+    private let weakTokenCheckbox = NSButton(checkboxWithTitle: "Allow weak password", target: nil, action: nil)
+    private var allowsWeakToken = false
+    private let shareAddressLabel = HubTheme.makeLabel("", size: 12, weight: .medium, monospaced: true, singleLine: false)
+    private let shareTokenLabel = HubTheme.makeLabel("", size: 12, weight: .semibold, monospaced: true, singleLine: false)
+    private let shareDividerLabel = HubTheme.makeLabel("│", size: 14, color: .separatorColor)
+    private var shareAddressRow: NSStackView!
     var onSetPort: ((UInt16, @escaping @MainActor (String?) -> Void) -> Void)?
     var onCopyErrorForAI: (() -> Void)? {
         get { aiCopyButton.onClick }
@@ -527,9 +534,17 @@ final class DirectShareCard: NSObject {
         customTokenButton.onClick = { [weak self] in
             guard let self else { return }
             let token = self.customTokenField.stringValue
-            guard DirectNetworkConfig.isCustomToken(token) else { NSSound.beep(); return }
+            guard DirectNetworkConfig.isCustomToken(token, allowWeakToken: self.allowsWeakToken) else { NSSound.beep(); return }
             self.onCustomToken?(token)
         }
+        weakTokenCheckbox.target = self
+        weakTokenCheckbox.action = #selector(weakTokenToggled(_:))
+        shareAddressLabel.isSelectable = true
+        shareTokenLabel.isSelectable = true
+        shareDividerLabel.setContentHuggingPriority(.required, for: .horizontal)
+        shareDividerLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        shareTokenLabel.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
+        shareAddressRow = HubTheme.makeStack([shareAddressLabel, shareDividerLabel, shareTokenLabel], orientation: .horizontal, alignment: .centerY, spacing: 10)
         let tokenRow = HubTheme.makeStack([customTokenField, customTokenButton], orientation: .horizontal, alignment: .centerY, spacing: 8)
         let leftControls = HubTheme.makeStack([noInterfaceLabel, interfacePicker, buttonRow], orientation: .vertical, alignment: .width, spacing: 12)
         leftControls.setContentHuggingPriority(.defaultHigh, for: .horizontal)
@@ -542,13 +557,25 @@ final class DirectShareCard: NSObject {
         aiRow.addArrangedSubview(HubTheme.makeSpacer(priority: .init(1)))
         aiRow.isHidden = true
 
-        let rootStack = HubTheme.makeStack([topRow, tokenRow, aiRow, expandedStack], orientation: .vertical, alignment: .width, spacing: 12)
+        let rootStack = HubTheme.makeStack([topRow, shareAddressRow!, weakTokenCheckbox, tokenRow, aiRow, expandedStack], orientation: .vertical, alignment: .width, spacing: 12)
         view.addSubview(rootStack)
         rootStack.pinEdges(to: view)
     }
 
     func update(state: HubState, lang: AppLanguage) {
         titleLabel.stringValue = lang.t("direct.title")
+        allowsWeakToken = state.allowWeakToken
+        weakTokenCheckbox.state = state.allowWeakToken ? .on : .off
+        customTokenField.placeholderString = state.allowWeakToken
+            ? "Custom token (4–64 characters; digits allowed)"
+            : "Custom token (8–64 letters, digits, _ or -)"
+        shareAddressRow.isHidden = state.directShareURL == nil
+        if let url = state.directShareURL, let components = URLComponents(string: url) {
+            shareAddressLabel.stringValue = (components.scheme ?? "http") + "://" + (components.host ?? "") + ":" + String(state.directPort)
+            shareTokenLabel.stringValue = state.directToken
+            shareAddressLabel.toolTip = shareAddressLabel.stringValue
+            shareTokenLabel.toolTip = state.directToken
+        }
         currentPort = state.directPort
         portLabel.stringValue = ":\(state.directPort)"
         portPill.customAccessibilityLabel = "\(lang.t("direct.portTitle")) :\(state.directPort)"
@@ -606,6 +633,12 @@ final class DirectShareCard: NSObject {
 
     @objc private func switchToggled(_ sender: NSSwitch) {
         onToggleEnabled?(sender.state == .on)
+    }
+
+    @objc private func weakTokenToggled(_ sender: NSButton) {
+        // The checkbox reflects only successfully persisted policy; refresh restores failed changes.
+        sender.state = allowsWeakToken ? .on : .off
+        onAllowWeakToken?(!allowsWeakToken)
     }
 
     private func showInterfaceMenu() {

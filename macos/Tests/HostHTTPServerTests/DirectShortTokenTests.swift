@@ -188,6 +188,25 @@ final class DirectShortTokenTests: XCTestCase {
         XCTAssertEqual(state.json["direct"] as? Bool, true)
     }
 
+    func testCustomSixDigitTokenIsExactAndMarkerChangeRevokesCookie() async throws {
+        let directPort = try unusedPort()
+        let token = "123456"
+        try await server.configureDirect(DirectNetworkConfig(enabled: true, port: directPort, token: token, allowWeakToken: true, tokenIsCustom: false))
+        let bootstrap = try request("/T/" + token, on: directPort)
+        let cookie = String((bootstrap.headers["set-cookie"] ?? "").split(separator: ";").first ?? "")
+        XCTAssertEqual(try request("/api/state", headers: ["Cookie": cookie], on: directPort).status, 200)
+        try await server.configureDirect(DirectNetworkConfig(enabled: true, port: directPort, token: token, allowWeakToken: true, tokenIsCustom: true))
+        XCTAssertEqual(try request("/api/state", headers: ["Cookie": cookie], on: directPort).status, 401)
+        let origin = "http://127.0.0.1:" + String(directPort)
+        for candidate in ["123-456", " 123456 ", "I23456"] {
+            let body = try JSONSerialization.data(withJSONObject: ["token": candidate])
+            let response = try request("/api/auth", method: "POST", headers: ["Origin": origin], body: body, on: directPort)
+            XCTAssertEqual(response.status, 401)
+        }
+        let body = try JSONSerialization.data(withJSONObject: ["token": token])
+        XCTAssertEqual(try request("/api/auth", method: "POST", headers: ["Origin": origin], body: body, on: directPort).status, 200)
+    }
+
     func testLegacyHexTokenRemainsExactAndCompatible() async throws {
         let directPort = try unusedPort()
         let legacy = "0123456789abcdef0123456789abcdef"

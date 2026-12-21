@@ -74,6 +74,7 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
     }
     if (!test && state.directCfg.enabled && state.directCfg.token.empty()) {
         state.directCfg.token = generateDirectToken();
+        state.directCfg.tokenIsCustom = false;
         if (!state.directCfg.token.empty()) saveDirectConfig(state.directCfg);
     }
     state.restorePending = state.physicalModes;
@@ -454,18 +455,21 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
                     return replyError(res, "Direct port must be between 1024 and 65535 (excluding 7443 and 17581).", 400);
                 next.port = static_cast<uint16_t>(p);
             }
-            if (body.contains("token")) {
-                if (!body["token"].isString() || !isValidCustomDirectToken(body.str("token")))
-                    return replyError(res, "Token must contain 8-64 ASCII letters, digits, underscores or hyphens", 400);
-                if (body.boolean("rotateToken", false)) return replyError(res, "Choose token or rotateToken", 400);
-                next.token = body.str("token");
-            }
-            if (body.boolean("rotateToken", false) || (next.enabled && next.token.empty())) {
+            if (body.contains("allowWeakToken") && !body["allowWeakToken"].isBool())
+                return replyError(res, "allowWeakToken must be a boolean", 400);
+            if (body.contains("token") && !body["token"].isString()) return replyError(res, "Token must be a string", 400);
+            const auto suppliedToken = body.str("token");
+            std::string credentialError;
+            if (!updateDirectCredential(next, body.boolean("allowWeakToken", next.allowWeakToken),
+                    body.contains("token") ? &suppliedToken : nullptr, body.boolean("rotateToken", false), &credentialError))
+                return replyError(res, credentialError, 400);
+            if (next.enabled && next.token.empty()) {
                 std::string tokErr;
                 next.token = generateDirectToken(&tokErr);
+                next.tokenIsCustom = false;
                 if (next.token.empty()) return replyError(res, tokErr.empty() ? "Failed to generate random token" : tokErr, 500);
             }
-            const bool revokeDirect = (!next.enabled && prev.enabled) || (next.token != prev.token);
+            const bool revokeDirect = (!next.enabled && prev.enabled) || (next.token != prev.token) || (next.tokenIsCustom != prev.tokenIsCustom);
             std::string applyErr;
             bool applied = false;
             const bool ok = applyDirectConfigLocked(next, !test, &applyErr, &applied);

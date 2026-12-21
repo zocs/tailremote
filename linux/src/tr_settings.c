@@ -269,8 +269,10 @@ static void parse_direct_from_doc(const tr_jv_t *root, tr_direct_settings_t *out
         out->port = p;
     }
     const char *tok = tr_jv_str(tr_jv_get(dn, "token"), NULL);
+    out->allow_weak_token = tr_jv_bool(tr_jv_get(dn, "allowWeakToken"), false);
     if (tok && tok[0]) {
         snprintf(out->token, sizeof(out->token), "%s", tok);
+        out->token_is_custom = tr_jv_bool(tr_jv_get(dn, "tokenIsCustom"), !tr_settings_is_generated_token(tok));
     }
 }
 
@@ -290,6 +292,8 @@ static bool write_settings_state_locked(const char *path,
     tr_jb_kv_bool(&jb, "enabled", dn->enabled);
     tr_jb_kv_uint(&jb, "port", dn->port ? dn->port : TR_DIRECT_DEFAULT_PORT);
     tr_jb_kv_str(&jb, "token", dn->token);
+    tr_jb_kv_bool(&jb, "allowWeakToken", dn->allow_weak_token);
+    tr_jb_kv_bool(&jb, "tokenIsCustom", dn->token_is_custom);
     tr_jb_obj_end(&jb);
     tr_jb_kv_str(&jb, "shareTab", share_tab_direct ? "direct" : "tailscale");
     tr_jb_kv_bool(&jb, "viewOnly", view_only);
@@ -458,16 +462,56 @@ bool tr_settings_save_share_tab_is_direct(bool is_direct) {
 }
 
 
-bool tr_settings_is_valid_custom_token(const char *token) {
+bool tr_settings_is_valid_token(const char *token, bool allow_weak) {
     if (!token) return false;
     size_t n = strlen(token);
-    if (n < 8 || n > 64) return false;
+    if (n < (allow_weak ? 4u : 8u) || n > 64) return false;
     for (size_t i = 0; i < n; ++i) {
         unsigned char c = (unsigned char)token[i];
         if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
               (c >= '0' && c <= '9') || c == '_' || c == '-')) return false;
     }
     return true;
+}
+
+bool tr_settings_is_valid_custom_token(const char *token) {
+    return tr_settings_is_valid_token(token, false);
+}
+
+bool tr_settings_is_generated_token(const char *token) {
+    if (!token || strlen(token) != 6) return false;
+    for (const char *p = token; *p; ++p)
+        if (!strchr("0123456789ABCDEFGHJKMNPQRSTVWXYZ", *p)) return false;
+    return true;
+}
+
+bool tr_settings_token_policy_valid(const char *token, bool custom, bool allow_weak) {
+    return !custom || !token || !token[0] || tr_settings_is_valid_token(token, allow_weak);
+}
+
+bool tr_settings_token_matches(const char *candidate, const char *expected, bool custom) {
+    if (!candidate || !expected || !expected[0]) return false;
+    char normalized[65];
+    if (!custom && tr_settings_is_generated_token(expected)) {
+        size_t used = 0;
+        for (const unsigned char *p = (const unsigned char *)candidate; *p; ++p) {
+            unsigned char c = *p;
+            if (c == 32 || c == 9 || c == 10 || c == 13 || c == '-') continue;
+            if (c >= 'a' && c <= 'z') c -= 32;
+            if (c == 'O') c = '0';
+            else if (c == 'I' || c == 'L') c = '1';
+            if (used + 1 >= sizeof(normalized)) return false;
+            normalized[used++] = (char)c;
+        }
+        normalized[used] = 0;
+        candidate = normalized;
+    }
+    size_t length = strlen(expected);
+    if (strlen(candidate) != length) return false;
+    unsigned char difference = 0;
+    for (size_t i = 0; i < length; ++i)
+        difference |= (unsigned char)candidate[i] ^ (unsigned char)expected[i];
+    return difference == 0;
 }
 
 bool tr_settings_load_view_only(void) {

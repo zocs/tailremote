@@ -218,13 +218,13 @@ jobs:
           mkdir -p dist/linux-preview
           cp build-linux/tailremote LICENSE THIRD_PARTY_LICENSES.md dist/linux-preview/
           cp -R web dist/linux-preview/web
-          tar -czf dist/TailRemote-2.3.3-preview.1-linux-x86_64.tar.gz -C dist/linux-preview .
+          tar -czf dist/TailRemote-2.3.3-preview.2-linux-x86_64.tar.gz -C dist/linux-preview .
 
       - name: Upload Linux host for testing
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: linux-host-testing
-          path: dist/TailRemote-2.3.3-preview.1-linux-x86_64.tar.gz
+          path: dist/TailRemote-2.3.3-preview.2-linux-x86_64.tar.gz
           if-no-files-found: error
 
   macos-tests:
@@ -274,11 +274,11 @@ jobs:
         run: |
           ./macos/build.sh --debug
           test "$(lipo -archs macos/.build/TailRemote.app/Contents/MacOS/TailRemote)" = "$ARCH"
-          ditto -c -k --sequesterRsrc --keepParent macos/.build/TailRemote.app "macos/.build/TailRemote-2.3.3-preview.1-macos-$ARCH.zip"
+          ditto -c -k --sequesterRsrc --keepParent macos/.build/TailRemote.app "macos/.build/TailRemote-2.3.3-preview.2-macos-$ARCH.zip"
 
       - name: Upload macOS app for testing
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: macos-app-testing-${{ matrix.arch }}
-          path: macos/.build/TailRemote-2.3.3-preview.1-macos-${{ matrix.arch }}.zip
+          path: macos/.build/TailRemote-2.3.3-preview.2-macos-${{ matrix.arch }}.zip
           if-no-files-found: error

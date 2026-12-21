@@ -244,6 +244,7 @@ final class HubViewController: NSViewController {
 
     private func bindCallbacks() {
         directCard.onCustomToken = { [weak self] in self?.model.setCustomToken($0) }
+        directCard.onAllowWeakToken = { [weak self] in self?.model.setAllowWeakToken($0) }
         tailscaleCard.onCopyLink = { [weak self] in self?.model.copyURL() }
         tailscaleCard.onCopyErrorForAI = { [weak self] in self?.model.copyTroubleshootingForAI(.tailscale) }
 

@@ -84,11 +84,15 @@ HEADED=1 node tests/e2e/viewer.mjs "$HOST_URL/display/virtual" --fixture
 
 All native compilation and native tests for the remote desktop controls branch run on GitHub Actions. Push feat/remote-desktop-controls to run CI Checks (Web, Linux, macOS) and Build Windows (Unsigned). These workflows produce test artifacts without publishing a release. No local native compilation is required.
 
-macOS preview builds cover both Apple Silicon (arm64) and Intel (x86_64). CI runs each architecture on its matching hosted runner, uses separate dependency caches and artifact names, and checks the packaged Mach-O architecture before upload. The Intel package is named TailRemote-2.3.3-preview.1-macos-x86_64.zip.
+macOS preview builds cover both Apple Silicon (arm64) and Intel (x86_64). CI runs each architecture on its matching hosted runner, uses separate dependency caches and artifact names, and checks the packaged Mach-O architecture before upload. The Intel package is named TailRemote-2.3.3-preview.2-macos-x86_64.zip.
 
 The browser Stream panel independently controls transmission resolution, frame rate and an integer bandwidth cap from 1 to 50 Mbps. Automatic or original transmission resolution is separate from Fit/1:1 display scaling. Host hardware and negotiated codec limits determine the actual stream; current measurements appear in the panel. Changes persist across reconnects and display switches.
 
 The host sharing settings provide view-only and an editable 8-64 character access token (ASCII letters, digits, underscores and hyphens). The browser has its own view-only control. Effective permission is the intersection of host and viewer choices: a host that allows only viewing cannot be remotely upgraded. In view-only mode, video/audio and per-session streaming/display selection remain available, while input, clipboard, files, unlock and host display mutations are blocked. Random login cookies are distinct from the reusable access token and are revoked when it changes.
+
+Enable Allow weak password in the host token settings to accept 4-64 character custom tokens, including pure digits such as 1234. The option is disabled by default; neither mode requires a mixture of letters and numbers. Disabling it while a short custom token is active requires replacing the token with at least eight characters or generating a new random token. Custom tokens compare exactly, including six-character numeric values.
+
+Sharing displays the base address and token as separate visual segments. Copy Link and the QR code contain the full token-bearing URL, without decorative dividers. The separation is only for readability.
 
 Fresh configurations use LAN/VPN sharing; Tailscale is optional under Network settings. Existing saved choices remain valid. LAN/VPN mode retains its existing HTTP transport model; use your existing encrypted VPN for connections beyond a trusted LAN. USB redirection is outside this fork change.
 

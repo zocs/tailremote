@@ -37,13 +37,15 @@ struct HubState: Equatable {
     let updaterState: AppUpdater.State
     let appVersion: String
     var viewOnly: Bool = false
+    var allowWeakToken: Bool = false
+    var tokenIsCustom: Bool = false
 
     var directShareURL: String? {
         guard directEnabled, !directToken.isEmpty else { return nil }
         let ip = directInterfaces.first(where: { $0.address == selectedDirectAddress })?.address
             ?? directInterfaces.first?.address
         guard let ip else { return nil }
-        return DirectNetwork.shareURL(ip: ip, port: directPort, token: directToken)
+        return DirectNetwork.shareURL(ip: ip, port: directPort, token: directToken, tokenIsCustom: tokenIsCustom)
     }
 
     var directQRURL: String? {
@@ -51,7 +53,7 @@ struct HubState: Equatable {
         let ip = directInterfaces.first(where: { $0.address == selectedDirectAddress })?.address
             ?? directInterfaces.first?.address
         guard let ip else { return nil }
-        return DirectNetwork.qrURL(ip: ip, port: directPort, token: directToken)
+        return DirectNetwork.qrURL(ip: ip, port: directPort, token: directToken, tokenIsCustom: tokenIsCustom)
     }
 }
 
@@ -156,6 +158,12 @@ final class HubViewModel {
     var directToken = "" {
         didSet { if directToken != oldValue { notifyChange() } }
     }
+    var allowWeakToken = false {
+        didSet { if allowWeakToken != oldValue { notifyChange() } }
+    }
+    var tokenIsCustom = false {
+        didSet { if tokenIsCustom != oldValue { notifyChange() } }
+    }
     var directInterfaces: [DirectNetworkInterface] = [] {
         didSet { if directInterfaces != oldValue { notifyChange() } }
     }
@@ -198,7 +206,7 @@ final class HubViewModel {
         let ip = directInterfaces.first(where: { $0.address == selectedDirectAddress })?.address
             ?? directInterfaces.first?.address
         guard let ip else { return nil }
-        return DirectNetwork.shareURL(ip: ip, port: directPort, token: directToken)
+        return DirectNetwork.shareURL(ip: ip, port: directPort, token: directToken, tokenIsCustom: tokenIsCustom)
     }
 
     var directQRURL: String? {
@@ -206,7 +214,7 @@ final class HubViewModel {
         let ip = directInterfaces.first(where: { $0.address == selectedDirectAddress })?.address
             ?? directInterfaces.first?.address
         guard let ip else { return nil }
-        return DirectNetwork.qrURL(ip: ip, port: directPort, token: directToken)
+        return DirectNetwork.qrURL(ip: ip, port: directPort, token: directToken, tokenIsCustom: tokenIsCustom)
     }
 
     init(
@@ -268,7 +276,8 @@ final class HubViewModel {
             shareTab: shareTab,
             aiCopiedTarget: aiCopiedTarget,
             updaterState: updater.state,
-            appVersion: updater.currentVersion, viewOnly: host.viewOnly
+            appVersion: updater.currentVersion, viewOnly: host.viewOnly,
+            allowWeakToken: allowWeakToken, tokenIsCustom: tokenIsCustom
         )
     }
 
@@ -311,6 +320,8 @@ final class HubViewModel {
             }
             directPort = host.directConfig.port
             directToken = host.directConfig.token
+            allowWeakToken = host.directConfig.allowWeakToken
+            tokenIsCustom = host.directConfig.tokenIsCustom
             directError = host.directError
             let ifaces = DirectNetwork.interfaces()
             directInterfaces = ifaces
@@ -495,6 +506,10 @@ final class HubViewModel {
 
     func setCustomToken(_ token: String) {
         host.updateDirect(token: token) { [weak self] _ in self?.refreshLocal() }
+    }
+
+    func setAllowWeakToken(_ enabled: Bool) {
+        host.updateDirect(allowWeakToken: enabled) { [weak self] _ in self?.refreshLocal() }
     }
 
     func setDirectPort(_ port: UInt16, completion: @escaping @MainActor (String?) -> Void) {

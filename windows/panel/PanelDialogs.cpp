@@ -7,6 +7,7 @@ namespace panel_ui {
 
 DialogState dialogs{};
 static int connectionPopoverMode = 0; // port, custom token, viewer URL
+static HWND weakTokenCheckbox = nullptr;
 
 // --- Direct Port Popover ---
 
@@ -17,11 +18,12 @@ void applyPortFromPopover() {
     if (connectionPopoverMode != 0) {
         auto value = utf8(txt);
         if (connectionPopoverMode == 1) {
-            if (!tv::isValidCustomDirectToken(value)) {
-                dialogs.portHintText = L"Use 8-64 letters, digits, _ or - (case-sensitive).";
+            const bool weak = weakTokenCheckbox && SendMessageW(weakTokenCheckbox, BM_GETCHECK, 0, 0) == BST_CHECKED;
+            if (!tv::isValidCustomDirectToken(value, weak)) {
+                dialogs.portHintText = weak ? L"Use 4-64 characters; digits alone are allowed." : L"Use 8-64 characters; digits alone are allowed.";
                 dialogs.portHintError = true; InvalidateRect(dialogs.portWindow, nullptr, FALSE); return;
             }
-            auto doc = tv::MutJsonDoc::object(); doc.root().set("token", value);
+            auto doc = tv::MutJsonDoc::object(); doc.root().set("token", value).set("allowWeakToken", weak);
             DestroyWindow(dialogs.portWindow); sendDirectAction(doc.dump()); return;
         }
         if (!(value.starts_with("http://") || value.starts_with("https://")) ||
@@ -125,7 +127,7 @@ void paintPortPopover(HWND w) {
         fillRoundRect(pad, pxf(36.0f), float(cw) - pxf(126.0f), pxf(28.0f), pxf(7.0f), theme.bg, theme.line, 1.0f, 1.0f);
 
         std::wstring hint = !dialogs.portHintText.empty() ? dialogs.portHintText :
-            connectionPopoverMode == 1 ? L"8-64 letters, digits, _ or -; exact and case-sensitive." :
+            connectionPopoverMode == 1 ? (weakTokenCheckbox && SendMessageW(weakTokenCheckbox, BM_GETCHECK, 0, 0) == BST_CHECKED ? L"4-64 letters, digits, _ or -; digits alone allowed." : L"8-64 letters, digits, _ or -; digits alone allowed.") :
             connectionPopoverMode == 2 ? L"Paste the desktop sharing URL to open the viewer." : T(tv::i18n::Key::DirectPortHint);
         if (theme.dwFactory && theme.fmtSmall) {
             ComPtr<IDWriteTextLayout> layout;
@@ -133,7 +135,7 @@ void paintPortPopover(HWND w) {
                                                             float(cw) - pad * 2.0f, pxf(34.0f), &layout))) {
                 layout->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
                 auto br = makeBrush(dialogs.portHintError ? RGB(224, 68, 62) : theme.muted);
-                theme.d2dRT->DrawTextLayout(D2D1::Point2F(pad, pxf(72.0f)), layout.Get(), br.Get(),
+                theme.d2dRT->DrawTextLayout(D2D1::Point2F(pad, pxf(connectionPopoverMode == 1 ? 108.0f : 72.0f)), layout.Get(), br.Get(),
                                             D2D1_DRAW_TEXT_OPTIONS_CLIP);
             }
         }
@@ -163,6 +165,7 @@ void layoutPortControls(HWND w, int s) {
     const int controlWidth = connectionPopoverMode == 0 ? 248 : 480;
     mv(dialogs.portEdit, 21, 41, controlWidth - 140, 18);
     mv(dialogs.portApplyBtn, controlWidth - 104, 36, 90, 28);
+    mv(weakTokenCheckbox, 21, 74, controlWidth - 42, 24);
     InvalidateRect(w, nullptr, TRUE);
 }
 } // namespace
@@ -179,6 +182,11 @@ LRESULT CALLBACK portProc(HWND w, UINT msg, WPARAM a, LPARAM b) {
                                                WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW, 0, 0, 1, 1, w,
                                                (HMENU)(INT_PTR)PortApply, GetModuleHandleW(nullptr), nullptr);
         SetWindowSubclass(dialogs.portApplyBtn, hoverProc, 1, 0);
+        if (connectionPopoverMode == 1) {
+            weakTokenCheckbox = CreateWindowExW(0, L"BUTTON", L"Allow weak password (minimum 4 characters)",
+                WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX, 0, 0, 1, 1, w, (HMENU)(INT_PTR)153, GetModuleHandleW(nullptr), nullptr);
+            SendMessageW(weakTokenCheckbox, BM_SETCHECK, model.allowWeakToken ? BST_CHECKED : BST_UNCHECKED, 0);
+        }
         layoutPortControls(w, GetDpiForWindow(w));
         SendMessageW(dialogs.portEdit, EM_SETSEL, 0, -1);
         SetFocus(dialogs.portEdit);
@@ -210,6 +218,10 @@ LRESULT CALLBACK portProc(HWND w, UINT msg, WPARAM a, LPARAM b) {
         }
         break;
     case WM_COMMAND:
+        if (LOWORD(a) == 153 && HIWORD(a) == BN_CLICKED) {
+            dialogs.portHintText.clear(); dialogs.portHintError = false;
+            InvalidateRect(w, nullptr, FALSE); return 0;
+        }
         if (LOWORD(a) == PortApply && HIWORD(a) == BN_CLICKED) {
             applyPortFromPopover();
             return 0;
@@ -220,6 +232,7 @@ LRESULT CALLBACK portProc(HWND w, UINT msg, WPARAM a, LPARAM b) {
         dialogs.portEdit = nullptr;
         dialogs.portApplyBtn = nullptr;
         dialogs.portWindow = nullptr;
+        weakTokenCheckbox = nullptr;
         return 0;
     }
     return DefWindowProcW(w, msg, a, b);
@@ -237,7 +250,7 @@ static void openConnectionPopover(int mode) {
     RECT pr = controlScreenRect(mode == 1 ? CustomToken : mode == 2 ? ConnectURL : DirPortPill);
     MONITORINFO mi{sizeof mi};
     GetMonitorInfoW(MonitorFromWindow(mainWindow, MONITOR_DEFAULTTONEAREST), &mi);
-    int w = px(mode == 0 ? 248 : 480), h = px(110);
+    int w = px(mode == 0 ? 248 : 480), h = px(mode == 1 ? 148 : 110);
     int x = std::clamp<int>(pr.left, mi.rcWork.left + 6, mi.rcWork.right - w - 6);
     int y = pr.bottom + px(6);
     if (y + h > mi.rcWork.bottom - 6)
