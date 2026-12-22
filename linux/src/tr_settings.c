@@ -258,12 +258,17 @@ static tr_jv_t *read_settings_doc(void) {
 static void parse_direct_from_doc(const tr_jv_t *root, tr_direct_settings_t *out) {
     memset(out, 0, sizeof(*out));
     out->enabled = true;
+    out->has_enabled = false;
     out->port = TR_DIRECT_DEFAULT_PORT;
     if (!root) return;
 
     const tr_jv_t *dn = tr_jv_get(root, "directNetwork");
     if (!tr_jv_is_obj(dn)) return;
-    out->enabled = tr_jv_bool(tr_jv_get(dn, "enabled"), false);
+    const tr_jv_t *en = tr_jv_get(dn, "enabled");
+    if (en && en->type == TR_JV_BOOL) {
+        out->enabled = en->u.b;
+        out->has_enabled = true;
+    }
     uint16_t p = TR_DIRECT_DEFAULT_PORT;
     if (tr_settings_parse_direct_port_jv(tr_jv_get(dn, "port"), 0, &p)) {
         out->port = p;
@@ -284,17 +289,19 @@ static bool parse_share_tab_from_doc(const tr_jv_t *root) {
 
 static bool write_settings_state_locked(const char *path,
                                         const tr_direct_settings_t *dn,
-                                        bool share_tab_direct, bool view_only) {
+                                        bool write_direct, bool share_tab_direct, bool view_only) {
     tr_jb_t jb;
     tr_jb_init(&jb, 256);
     tr_jb_obj_begin(&jb);
-    tr_jb_kv_obj_begin(&jb, "directNetwork");
-    tr_jb_kv_bool(&jb, "enabled", dn->enabled);
-    tr_jb_kv_uint(&jb, "port", dn->port ? dn->port : TR_DIRECT_DEFAULT_PORT);
-    tr_jb_kv_str(&jb, "token", dn->token);
-    tr_jb_kv_bool(&jb, "allowWeakToken", dn->allow_weak_token);
-    tr_jb_kv_bool(&jb, "tokenIsCustom", dn->token_is_custom);
-    tr_jb_obj_end(&jb);
+    if (write_direct) {
+        tr_jb_kv_obj_begin(&jb, "directNetwork");
+        tr_jb_kv_bool(&jb, "enabled", dn->enabled);
+        tr_jb_kv_uint(&jb, "port", dn->port ? dn->port : TR_DIRECT_DEFAULT_PORT);
+        tr_jb_kv_str(&jb, "token", dn->token);
+        tr_jb_kv_bool(&jb, "allowWeakToken", dn->allow_weak_token);
+        tr_jb_kv_bool(&jb, "tokenIsCustom", dn->token_is_custom);
+        tr_jb_obj_end(&jb);
+    }
     tr_jb_kv_str(&jb, "shareTab", share_tab_direct ? "direct" : "tailscale");
     tr_jb_kv_bool(&jb, "viewOnly", view_only);
     tr_jb_obj_end(&jb);
@@ -314,6 +321,14 @@ void tr_settings_load_direct(tr_direct_settings_t *out) {
     tr_json_free(root);
 }
 
+bool tr_settings_resolve_direct_enabled(const tr_direct_settings_t *cfg, bool tailscale_installed) {
+    if (cfg && cfg->has_enabled) {
+        return cfg->enabled;
+    }
+    (void)tailscale_installed;
+    return true;
+}
+
 bool tr_settings_save_direct(const tr_direct_settings_t *cfg) {
     if (!cfg) return false;
     char path[PATH_MAX];
@@ -324,7 +339,7 @@ bool tr_settings_save_direct(const tr_direct_settings_t *cfg) {
     bool share_tab_direct = parse_share_tab_from_doc(root);
     bool view_only = tr_jv_bool(tr_jv_get(root, "viewOnly"), false);
     tr_json_free(root);
-    bool ok = write_settings_state_locked(path, cfg, share_tab_direct, view_only);
+    bool ok = write_settings_state_locked(path, cfg, true, share_tab_direct, view_only);
     tr_settings_lock_release(lock_fd);
     return ok;
 }
@@ -456,7 +471,7 @@ bool tr_settings_save_share_tab_is_direct(bool is_direct) {
     parse_direct_from_doc(root, &dn);
     bool view_only = tr_jv_bool(tr_jv_get(root, "viewOnly"), false);
     tr_json_free(root);
-    bool ok = write_settings_state_locked(path, &dn, is_direct, view_only);
+    bool ok = write_settings_state_locked(path, &dn, dn.has_enabled || dn.token[0], is_direct, view_only);
     tr_settings_lock_release(lock_fd);
     return ok;
 }
@@ -531,7 +546,7 @@ bool tr_settings_save_view_only(bool value) {
     parse_direct_from_doc(root, &dn);
     bool direct = parse_share_tab_from_doc(root);
     tr_json_free(root);
-    bool ok = write_settings_state_locked(path, &dn, direct, value);
+    bool ok = write_settings_state_locked(path, &dn, dn.has_enabled || dn.token[0], direct, value);
     tr_settings_lock_release(lock_fd);
     return ok;
 }

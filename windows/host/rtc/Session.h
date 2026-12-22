@@ -11,6 +11,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace tv {
 struct Rtc {
@@ -66,7 +67,7 @@ public:
     bool expired() const;
     void displayChanged();
     void sendMessage(const std::string& text);
-    void sendClipboardMessage(const std::string& text);
+    void sendClipboardMessage(const std::vector<uint8_t>& data);
     friend struct SessionAccessTestAccess;
     bool viewOnly() const { return viewOnly_.load(std::memory_order_acquire); }
     bool hostViewOnly() const { return hostViewOnly_.load(std::memory_order_acquire); }
@@ -74,6 +75,8 @@ public:
     bool requestedViewOnly() const { return requestedViewOnly_.load(std::memory_order_acquire); }
     bool updateResolution(int maxWidth, int maxHeight);
 
+    void sendBinary(const uint8_t* data, size_t len);
+    void sendBinary(const std::vector<uint8_t>& data);
 
 private:
     friend struct SessionBitrateTestAccess;

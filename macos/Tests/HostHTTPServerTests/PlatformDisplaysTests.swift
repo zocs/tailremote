@@ -1,3 +1,4 @@
+import CoreGraphics
 import XCTest
 @testable import TailRemote
 
@@ -7,9 +8,10 @@ final class PlatformDisplaysTests: XCTestCase {
         let (displays, _, settingsURL, dir) = try makeTempDisplays()
         defer { try? FileManager.default.removeItem(at: dir) }
         var allowed = true
-        displays.applyVirtualHook = { _, _, _ in
+        displays.applyVirtualHook = { _, _, _, refreshRate in
             await Task.yield()
             allowed = false
+            return refreshRate
         }
         do {
             try await displays.setVirtual(width: 1280, height: 720, hiDPI: false, permission: {
@@ -71,7 +73,7 @@ final class PlatformDisplaysTests: XCTestCase {
             displays.displayModeProvider = { displayID in
                 (self.active && displayID == self.id) ? self.currentMode : nil
             }
-            displays.applyVirtualHook = { width, height, hiDPI in
+            displays.applyVirtualHook = { width, height, hiDPI, refreshRate in
                 let scale = hiDPI ? 2 : 1
                 self.active = true
                 self.currentMode = PlatformDisplayMode(
@@ -83,6 +85,7 @@ final class PlatformDisplaysTests: XCTestCase {
                     refreshRate: 60
                 )
                 self.appliedSpecs.append((width, height, hiDPI))
+                return refreshRate
             }
             displays.removeVirtualHook = {
                 self.active = false
@@ -285,7 +288,7 @@ final class PlatformDisplaysTests: XCTestCase {
         var restoreEntered: CheckedContinuation<Void, Never>?
         var restoreRelease: CheckedContinuation<Void, Never>?
         let baseHook = try XCTUnwrap(displays.applyVirtualHook)
-        displays.applyVirtualHook = { width, height, hiDPI in
+        displays.applyVirtualHook = { width, height, hiDPI, refreshRate in
             if width == 1920 && height == 1080 {
                 restoreEntered?.resume()
                 restoreEntered = nil
@@ -293,7 +296,7 @@ final class PlatformDisplaysTests: XCTestCase {
                     restoreRelease = cont
                 }
             }
-            try await baseHook(width, height, hiDPI)
+            return try await baseHook(width, height, hiDPI, refreshRate)
         }
 
         let entered = Task { @MainActor in
@@ -364,5 +367,33 @@ final class PlatformDisplaysTests: XCTestCase {
         } catch let error as PlatformError {
             XCTAssertEqual(error.status, 400)
         }
+    }
+    @MainActor
+    func testLiveCoreGraphicsDisplayEnumerationAndStableIDFallback() throws {
+        let displays = PlatformDisplays()
+        let rows = displays.list()
+        XCTAssertFalse(rows.isEmpty)
+
+        let mainID = CGMainDisplayID()
+        XCTAssertEqual(displays.resolve("main"), mainID)
+        XCTAssertEqual(rows.first?["primary"] as? Bool, true)
+
+        for row in rows {
+            let id = try XCTUnwrap(row["id"] as? String)
+            XCTAssertFalse(id.isEmpty)
+            let name = try XCTUnwrap(row["name"] as? String)
+            XCTAssertFalse(name.isEmpty)
+            XCTAssertGreaterThan(row["width"] as? Int ?? 0, 0)
+            XCTAssertGreaterThan(row["height"] as? Int ?? 0, 0)
+            XCTAssertGreaterThan(row["pixelWidth"] as? Int ?? 0, 0)
+            XCTAssertGreaterThan(row["pixelHeight"] as? Int ?? 0, 0)
+            XCTAssertNotNil(displays.resolve(id))
+        }
+
+        let unmappedID: CGDirectDisplayID = 0x7FFF_FFFE
+        let unmappedStable = displays.stableID(unmappedID)
+        XCTAssertFalse(unmappedStable.isEmpty)
+        XCTAssertEqual(displays.stableID(unmappedID), unmappedStable)
+        XCTAssertNil(displays.resolve(unmappedStable))
     }
 }

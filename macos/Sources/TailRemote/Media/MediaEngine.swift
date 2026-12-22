@@ -258,7 +258,6 @@ final class MediaEngine {
             }
             guard sessions[id] != nil else { throw MediaError("Session closed.") }
 
-            // Reproducible comparison arm. User sessions use WebRTC's live estimate.
             #if !TAILREMOTE_RELEASE_APP
             let fixedRateBps: Int? = capture.trace != nil &&
                 ProcessInfo.processInfo.environment["TAILREMOTE_BENCHMARK_RATE"] == "fixed-6m" ? 6_000_000 : nil
@@ -362,13 +361,19 @@ final class MediaEngine {
         }
     }
 
-    func broadcastClipboard(_ text: String) {
-        for session in sessions.values where !session.viewOnly { session.sendMessage(text) }
+    func broadcastClipboard(_ data: Data) {
+        for session in sessions.values where !session.viewOnly { session.sendBinary(data) }
     }
 
     func broadcast(_ text: String) {
         for session in sessions.values {
             session.sendMessage(text)
+        }
+    }
+
+    func broadcastBinary(_ data: Data) {
+        for session in sessions.values {
+            session.sendBinary(data)
         }
     }
 
@@ -634,18 +639,10 @@ private final class ActiveSession {
         }
         transport.onDataChannelMessage = { [weak self] data in
             guard let self, !self.closed else { return }
-            if self.viewOnly {
-                if data == Self.pictureReady { self.capture.viewerHasPicture() }
-                else if data == Self.requestKeyframe { self.capture.requestKeyframe() }
-                return
-            }
-            if let first = data.first, first >= 0x01 && first <= 0x06 {
-                self.controls.handle(data)
-            } else if data == Self.pictureReady {
-                self.capture.viewerHasPicture()
-            } else if data == Self.requestKeyframe {
-                self.capture.requestKeyframe()
-            } else {
+            if data == Self.pictureReady { self.capture.viewerHasPicture(); return }
+            if data == Self.requestKeyframe { self.capture.requestKeyframe(); return }
+            guard !self.viewOnly else { return }
+            if let first = data.first, first >= 0x01 && first <= 0x08 {
                 self.controls.handle(data)
             }
         }
@@ -657,6 +654,10 @@ private final class ActiveSession {
 
     func sendMessage(_ text: String) {
         transport.sendDataChannelText(text)
+    }
+
+    func sendBinary(_ data: Data) {
+        transport.sendDataChannelBinary(data)
     }
 
     func shutdown() {
@@ -691,9 +692,9 @@ private final class ActiveSession {
                 let shape = MediaEngine.currentCursorShape()
                 if shape != self.lastCursorShape {
                     self.lastCursorShape = shape
-                    self.sendMessage("{\"type\":\"cursor-shape\",\"cursor\":\"\(shape)\"}")
+                    self.sendBinary(BinaryControlFrame.encodeCursorShape(shape))
                 }
-                try? await Task.sleep(for: .milliseconds(75))
+                try? await Task.sleep(for: .milliseconds(25))
             }
         }
     }

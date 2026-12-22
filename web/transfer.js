@@ -69,9 +69,7 @@ async function collectDroppedItems(entries, fallbackFiles) {
       const name = entry.name || 'file';
       const isDir = Boolean(entry.isDirectory);
       topLevelNames.push({ name, isDir });
-      try {
-        await walkEntry(entry, '', name, isDir, items);
-      } catch {}
+      await walkEntry(entry, '', name, isDir, items);
     }
     return { items, topLevelNames };
   }
@@ -311,12 +309,29 @@ export function installTransfer({ stage, zoom, getCurrent: getSession, getDispla
     return t('drop.copyToDownloads');
   }
 
+  let badgeWidth = 168;
+  let badgeHeight = 30;
+
+  if (cursorBadge && typeof ResizeObserver === 'function') {
+    const badgeObserver = new ResizeObserver((entries) => {
+      const box = entries[0]?.borderBoxSize?.[0];
+      const w = box ? box.inlineSize : entries[0]?.contentRect?.width;
+      const h = box ? box.blockSize : entries[0]?.contentRect?.height;
+      if (w > 0 && h > 0) {
+        badgeWidth = w;
+        badgeHeight = h;
+        if (lastDragClient && !cursorBadge.hidden) {
+          positionCursorBadge(lastDragClient.x, lastDragClient.y);
+        }
+      }
+    });
+    badgeObserver.observe(cursorBadge);
+  }
+
   function positionCursorBadge(clientX, clientY) {
     if (!cursorBadge || cursorBadge.hidden) return;
-    const w = cursorBadge.offsetWidth || 168;
-    const h = cursorBadge.offsetHeight || 30;
-    const x = Math.min(Math.max(8, clientX + 16), Math.max(8, window.innerWidth - w - 8));
-    const y = Math.min(Math.max(8, clientY + 18), Math.max(8, window.innerHeight - h - 8));
+    const x = Math.min(Math.max(8, clientX + 16), Math.max(8, window.innerWidth - badgeWidth - 8));
+    const y = Math.min(Math.max(8, clientY + 18), Math.max(8, window.innerHeight - badgeHeight - 8));
     cursorBadge.style.transform = `translate3d(${Math.round(x)}px,${Math.round(y)}px,0)`;
   }
 
@@ -334,21 +349,11 @@ export function installTransfer({ stage, zoom, getCurrent: getSession, getDispla
     }
     const kind = target.kind || 'downloads';
     const nextText = formatBadgeLabel(target);
-    if (cursorBadge.dataset.kind !== kind) {
-      cursorBadge.dataset.kind = kind;
-    }
-    if (cursorBadgeLabel.textContent !== nextText) {
-      cursorBadgeLabel.textContent = nextText;
-    }
-    if (cursorBadge.hidden) {
-      cursorBadge.hidden = false;
-      positionCursorBadge(lastDragClient.x, lastDragClient.y);
-      void cursorBadge.offsetWidth;
-      cursorBadge.classList.add('visible');
-    } else {
-      positionCursorBadge(lastDragClient.x, lastDragClient.y);
-      cursorBadge.classList.add('visible');
-    }
+    if (cursorBadge.dataset.kind !== kind) cursorBadge.dataset.kind = kind;
+    if (cursorBadgeLabel.textContent !== nextText) cursorBadgeLabel.textContent = nextText;
+    if (cursorBadge.hidden) cursorBadge.hidden = false;
+    positionCursorBadge(lastDragClient.x, lastDragClient.y);
+    cursorBadge.classList.add('visible');
   }
 
   function highlightZone(target) {
@@ -362,6 +367,36 @@ export function installTransfer({ stage, zoom, getCurrent: getSession, getDispla
     } else if (probedTarget) {
       updateCursorBadge(probedTarget);
     }
+  }
+
+  async function fetchDropTarget(norm, displayId, signal) {
+    const params = new URLSearchParams({
+      x: norm.x.toFixed(4),
+      y: norm.y.toFixed(4),
+    });
+    if (displayId) params.set('display', displayId);
+    const res = await fetch('/api/drop-target?' + params.toString(), {
+      cache: 'no-store',
+      headers: sessionHeaders(getCurrent()?.id),
+      signal,
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    if (!data || typeof data.kind !== 'string') return null;
+    return {
+      kind: data.kind,
+      label: typeof data.label === 'string' ? data.label : '',
+      path: typeof data.path === 'string' ? data.path : '',
+      pasteShortcut: typeof data.pasteShortcut === 'string' ? data.pasteShortcut : '',
+      trackWindow: Boolean(data.trackWindow),
+      windowId: typeof data.windowId === 'string' ? data.windowId : '',
+      relX: Number.isFinite(data.relX) ? data.relX : null,
+      relY: Number.isFinite(data.relY) ? data.relY : null,
+      winW: Number.isFinite(data.winW) ? data.winW : 0,
+      winH: Number.isFinite(data.winH) ? data.winH : 0,
+      norm,
+      display: displayId,
+    };
   }
 
   async function runDropProbe(clientX, clientY) {
@@ -379,43 +414,15 @@ export function installTransfer({ stage, zoom, getCurrent: getSession, getDispla
     const controller = new AbortController();
     probeAbort = controller;
     const displayId = getDisplay?.()?.id || '';
-    const params = new URLSearchParams({
-      x: norm.x.toFixed(4),
-      y: norm.y.toFixed(4),
-    });
-    if (displayId) params.set('display', displayId);
     try {
-      const res = await fetch('/api/drop-target?' + params.toString(), {
-        cache: 'no-store',
-        headers: sessionHeaders(getCurrent()?.id),
-        signal: controller.signal,
-      });
-      if (!res.ok) return;
-      const data = await res.json();
-      if (dragDepth === 0 || controller.signal.aborted) return;
-      if (data && typeof data.kind === 'string') {
-        probedTarget = {
-          kind: data.kind,
-          label: typeof data.label === 'string' ? data.label : '',
-          path: typeof data.path === 'string' ? data.path : '',
-          pasteShortcut: typeof data.pasteShortcut === 'string' ? data.pasteShortcut : '',
-          trackWindow: Boolean(data.trackWindow),
-          windowId: typeof data.windowId === 'string' ? data.windowId : '',
-          relX: Number.isFinite(data.relX) ? data.relX : null,
-          relY: Number.isFinite(data.relY) ? data.relY : null,
-          winW: Number.isFinite(data.winW) ? data.winW : 0,
-          winH: Number.isFinite(data.winH) ? data.winH : 0,
-          norm,
-          clientX,
-          clientY,
-          display: displayId,
-        };
-        if (!hoveringDock) {
-          for (const zone of dropZones) {
-            zone.classList.toggle('active', probedTarget.kind === 'downloads' && zone === defaultZone);
-          }
-          updateCursorBadge(probedTarget);
+      const target = await fetchDropTarget(norm, displayId, controller.signal);
+      if (!target || dragDepth === 0 || controller.signal.aborted) return;
+      probedTarget = { ...target, clientX, clientY };
+      if (!hoveringDock) {
+        for (const zone of dropZones) {
+          zone.classList.toggle('active', probedTarget.kind === 'downloads' && zone === defaultZone);
         }
+        updateCursorBadge(probedTarget);
       }
     } catch {
       // Ignore transient/aborted probe errors and keep current target.
@@ -524,34 +531,8 @@ export function installTransfer({ stage, zoom, getCurrent: getSession, getDispla
   async function probeDropTargetOnce(norm, displayId, timeoutMs = DROP_FINAL_PROBE_TIMEOUT_MS) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
-    const params = new URLSearchParams({
-      x: norm.x.toFixed(4),
-      y: norm.y.toFixed(4),
-    });
-    if (displayId) params.set('display', displayId);
     try {
-      const res = await fetch('/api/drop-target?' + params.toString(), {
-        cache: 'no-store',
-        headers: sessionHeaders(getCurrent()?.id),
-        signal: controller.signal,
-      });
-      if (!res.ok) return null;
-      const data = await res.json();
-      if (!data || typeof data.kind !== 'string') return null;
-      return {
-        kind: data.kind,
-        label: typeof data.label === 'string' ? data.label : '',
-        path: typeof data.path === 'string' ? data.path : '',
-        pasteShortcut: typeof data.pasteShortcut === 'string' ? data.pasteShortcut : '',
-        trackWindow: Boolean(data.trackWindow),
-        windowId: typeof data.windowId === 'string' ? data.windowId : '',
-        relX: Number.isFinite(data.relX) ? data.relX : null,
-        relY: Number.isFinite(data.relY) ? data.relY : null,
-        winW: Number.isFinite(data.winW) ? data.winW : 0,
-        winH: Number.isFinite(data.winH) ? data.winH : 0,
-        norm,
-        display: displayId,
-      };
+      return await fetchDropTarget(norm, displayId, controller.signal);
     } catch {
       return null;
     } finally {
@@ -594,12 +575,20 @@ export function installTransfer({ stage, zoom, getCurrent: getSession, getDispla
       dropDist <= DROP_STALE_PX
     );
 
-    const [{ items, topLevelNames }, freshTarget] = await Promise.all([
-      collectDroppedItems(entries, fallbackFiles),
-      !zone && dropNorm
-        ? (targetIsFresh ? Promise.resolve(cachedTarget) : probeDropTargetOnce(dropNorm, displayId))
-        : Promise.resolve(null),
-    ]);
+    let items;
+    let topLevelNames;
+    let freshTarget;
+    try {
+      [{ items, topLevelNames }, freshTarget] = await Promise.all([
+        collectDroppedItems(entries, fallbackFiles),
+        !zone && dropNorm
+          ? (targetIsFresh ? Promise.resolve(cachedTarget) : probeDropTargetOnce(dropNorm, displayId))
+          : Promise.resolve(null),
+      ]);
+    } catch {
+      showTransferToast(t('transfer.uploadFailed'), { autoHideMs: 3000 });
+      return;
+    }
 
     if (!getCurrent()) return;
     if (items.length === 0) {

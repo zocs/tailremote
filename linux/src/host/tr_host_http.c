@@ -415,6 +415,8 @@ static void handle_direct_control(tr_host_t *host, tailhttp_conn_t *conn, const 
 
     pthread_mutex_unlock(&host->direct_ctrl_mu);
 
+    tr_host_sync_direct_mdns(host);
+
     if (close_count > 0) {
         tr_host_sync_sleep_inhibit(host);
     }
@@ -679,6 +681,8 @@ static void host_handle_request(tr_host_t *host, tailhttp_conn_t *conn,
             tailhttp_send_error(conn, 404, "File is no longer available.", NULL, false);
         else if (strcmp(req->path, "/api/clipboard") == 0) tr_host_handle_clipboard(host, conn, req);
         else if (strcmp(req->path, "/api/drop-target") == 0) tr_host_handle_drop_target(host, conn, req);
+        else if (strcmp(req->path, "/api/update/install") == 0 && strcmp(req->method, "POST") == 0)
+            tr_host_handle_update_install(host, conn);
         else if (strcmp(req->path, "/api/wake") == 0) tr_host_handle_wake(host, conn, req, is_direct_req, local);
         else if (strncmp(req->path, "/api/displays", 13) == 0) tr_host_handle_displays(host, conn, req);
         else if (strcmp(req->path, "/api/files/upload") == 0 && strcmp(req->method, "POST") == 0) {
@@ -699,6 +703,20 @@ static void host_handle_request(tr_host_t *host, tailhttp_conn_t *conn,
 
     if (strcmp(req->method, "GET") == 0 && strcmp(req->path, "/api/status") == 0) {
         tr_host_handle_status(host, conn, req, is_direct_req);
+        return;
+    }
+
+    if (strcmp(req->method, "GET") == 0 && strcmp(req->path, "/api/peers") == 0) {
+        if (is_direct_req) {
+            tailhttp_send_error(conn, 403, "Tailnet access required.", NULL, false);
+            return;
+        }
+        tr_host_handle_peers(host, conn, req);
+        return;
+    }
+
+    if (strcmp(req->method, "POST") == 0 && strcmp(req->path, "/api/update/install") == 0) {
+        tr_host_handle_update_install(host, conn);
         return;
     }
 

@@ -15,8 +15,8 @@ struct SessionAccessTestAccess {
     static void message(Session& s, const std::string& text) {
         Session::onDataChannelMessageCb(&s, reinterpret_cast<const uint8_t*>(text.data()), text.size());
     }
-    static void binary(Session& s) {
-        const uint8_t key[] = {5, 0, 0, 4, 'K', 'e', 'y', 'A'};
+    static void binary(Session& s, char code = 'A') {
+        const uint8_t key[] = {5, 0, 0, 4, 'K', 'e', 'y', static_cast<uint8_t>(code)};
         Session::onDataChannelMessageCb(&s, key, sizeof(key));
     }
     static uint64_t sasTimestamp(Session& s) { return s.lastSasReqMs_.load(); }
@@ -55,12 +55,27 @@ int main() {
     CHECK(sink.events.size() == 2 && (sink.events.back().ki.dwFlags & KEYEVENTF_KEYUP));
     SessionAccessTestAccess::binary(*restricted);
     SessionAccessTestAccess::message(*restricted, R"({"type":"key","action":"down","code":"KeyB"})");
-    SessionAccessTestAccess::message(*restricted, R"({"type":"sas"})");
+    SessionAccessTestAccess::message(*restricted, "sas");
+    // Text and magnify use the upstream binary opcodes and obey the same policy.
+    const std::string textFrame("\x07\x01\x00x", 4);
+    SessionAccessTestAccess::message(*restricted, textFrame);
+    std::string magnifyFrame(11, '\0');
+    magnifyFrame[0] = 0x08;
+    const float magnifyAmount = 1.0f;
+    std::memcpy(magnifyFrame.data() + 7, &magnifyAmount, sizeof(magnifyAmount));
+    SessionAccessTestAccess::message(*restricted, magnifyFrame);
     CHECK(sink.events.size() == 2 && SessionAccessTestAccess::sasTimestamp(*restricted) == 0);
+    restricted->stats->forceKeyFrame.store(false);
+    SessionAccessTestAccess::message(*restricted, "request-keyframe");
+    CHECK(restricted->stats->forceKeyFrame.load());
     restricted->setAccess(false, true); CHECK(restricted->viewOnly());
     restricted->setAccess(false, false); CHECK(!restricted->viewOnly());
-    SessionAccessTestAccess::message(*restricted, R"({"type":"key","action":"down","code":"KeyB"})");
+    SessionAccessTestAccess::binary(*restricted, 'B');
     CHECK(sink.events.size() == 3);
+    SessionAccessTestAccess::message(*restricted, textFrame);
+    CHECK(sink.events.size() == 5);
+    SessionAccessTestAccess::message(*restricted, magnifyFrame);
+    CHECK(sink.events.size() > 5);
     restricted->setAccess(false, true);
     auto unrestricted = std::make_shared<Session>(state.rtc, display, 60, 25000000);
     state.sessions.emplace("restricted", Active{"100.64.1.2", {}, {}, false, restricted});

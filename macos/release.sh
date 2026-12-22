@@ -50,8 +50,13 @@ package_tar_xz() {
     if ! command -v xz >/dev/null 2>&1; then
         return 0
     fi
+    local filters=()
+    case "$arch" in
+        arm64) filters=(--arm64) ;;
+        x86_64) filters=(--x86) ;;
+    esac
     COPYFILE_DISABLE=1 tar -C "$(dirname "$app")" -cf - "$(basename "$app")" \
-        | xz -9e > "$tar_xz_path"
+        | xz "${filters[@]}" --lzma2=preset=9e > "$tar_xz_path"
 }
 
 verify_codesign_metadata() {
