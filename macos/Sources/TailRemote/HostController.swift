@@ -360,4 +360,4 @@ final class HostController {
     }
 }
 
-private struct ViewOnlyDenied: Error {}
+struct ViewOnlyDenied: Error {}

@@ -18,7 +18,7 @@ Requested behavior: optional transmission resolution (automatic/native/720p/1080
 
 Suggested validation: compare readable small text, scrolling and motion at fixed bandwidth; then change network conditions, switch displays and reconnect. Record received dimensions, decoded FPS, freezes and throughput. Actual hardware/codec limits may be lower than requested caps. Do not claim a performance improvement without comparable device measurements.
 
-Existing discussions: #83 (text clarity and actual/requested metrics), #71 (manual FPS, referenced in #83), #43 (Maxxing adaptation, referenced in #83). Prefer a focused follow-up to those discussions rather than claiming a new adaptive algorithm.
+Existing discussions: #83 remains open (text clarity and actual/requested metrics). #71 is closed as not planned: the maintainer prefers automatic refresh-rate selection and explicitly invites reports of viewer refresh-rate misdetection. #43 is closed because existing Maxxing/adaptive FPS behavior was considered sufficient without comparative measurements. Do not repeat those manual-control requests as if they were undecided. Prefer a reproducible current-release report with actual/requested metrics and device/network evidence; keep manual controls in the fork if that product direction remains declined.
 
 ### Host-enforced view-only plus viewer opt-in
 

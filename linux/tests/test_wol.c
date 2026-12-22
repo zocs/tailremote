@@ -416,19 +416,21 @@ static void test_settings_persistence(void) {
     check_port_json("17581", 7442, false, 0);
     check_port_json("7442", 7442, false, 0);
 
+    /* Fresh settings enable LAN/VPN sharing regardless of Tailscale installation. */
     tr_direct_settings_t unset_cfg;
     tr_settings_load_direct(&unset_cfg);
     CHECK(!unset_cfg.has_enabled);
-    CHECK(!unset_cfg.enabled);
+    CHECK(unset_cfg.enabled);
     CHECK(tr_settings_resolve_direct_enabled(&unset_cfg, false) == true);
-    CHECK(tr_settings_resolve_direct_enabled(&unset_cfg, true) == false);
+    CHECK(tr_settings_resolve_direct_enabled(&unset_cfg, true) == true);
 
     CHECK(tr_settings_save_share_tab_is_direct(true));
     tr_settings_load_direct(&unset_cfg);
     CHECK(!unset_cfg.has_enabled);
     CHECK(tr_settings_resolve_direct_enabled(&unset_cfg, false) == true);
-    CHECK(tr_settings_resolve_direct_enabled(&unset_cfg, true) == false);
+    CHECK(tr_settings_resolve_direct_enabled(&unset_cfg, true) == true);
 
+    /* An explicitly saved off setting overrides the fresh default in either case. */
     tr_direct_settings_t ds;
     memset(&ds, 0, sizeof(ds));
     ds.enabled = false;
