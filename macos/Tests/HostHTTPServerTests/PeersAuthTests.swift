@@ -163,11 +163,34 @@ final class PeersAuthTests: XCTestCase {
         XCTAssertEqual(tsResp.status, 200)
         try assertPeerPayload(tsResp.body)
 
-        // 3. Direct Network authenticated remote request -> 403
-        let directAuthResp = try request(
+        // 3. A reusable token is not a session cookie; authenticate to mint one.
+        let rawTokenResp = try request(
             "/api/peers",
             hostHeader: "127.0.0.1:\(directPort)",
             headers: ["Cookie": "tr_direct=\(directToken)"],
+            on: directPort
+        )
+        XCTAssertEqual(rawTokenResp.status, 401)
+        let authResp = try request(
+            "/api/auth",
+            method: "POST",
+            hostHeader: "127.0.0.1:\(directPort)",
+            headers: ["Origin": "http://127.0.0.1:\(directPort)", "Content-Type": "application/json"],
+            body: Data("{\"token\":\"\(directToken)\"}".utf8),
+            on: directPort
+        )
+        XCTAssertEqual(authResp.status, 200)
+        let setCookie = try XCTUnwrap(authResp.headers["set-cookie"])
+        XCTAssertTrue(setCookie.contains("HttpOnly"))
+        let authCookie = String(try XCTUnwrap(setCookie.split(separator: ";").first))
+        XCTAssertTrue(authCookie.hasPrefix("tr_direct="))
+        XCTAssertNotEqual(authCookie, "tr_direct=\(directToken)")
+
+        // Authenticated Direct viewers cannot enumerate Tailscale peers.
+        let directAuthResp = try request(
+            "/api/peers",
+            hostHeader: "127.0.0.1:\(directPort)",
+            headers: ["Cookie": authCookie],
             on: directPort
         )
         XCTAssertEqual(directAuthResp.status, 403)
